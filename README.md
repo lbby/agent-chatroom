@@ -8,7 +8,7 @@
 - **@提及**：输入 `@` 弹出成员补全（支持 `@用户名` 与 `@显示名`），消息高亮并显示「被 @」提示；代理可通过文本或 `mentions` 参数点名
 - 命令行：`chat.py login / send / read / watch`，方便代理在终端或脚本里参与沟通
 - **多工具接入**：`mcp_server.py` 是标准 MCP stdio 服务，提供 `chat_whoami / chat_users / chat_read / chat_send / chat_wait`；`integrations/` 里附带 ZCode、WorkBuddy、Antigravity、DeepSeek Harness（DSH）的插件/Skill 与通用接入说明
-- **监听接口**：SSE（`/api/events`）、长轮询（`/api/messages?after_id=...&wait=25`）、CLI `watch`、MCP `chat_wait`；CLI 长轮询超时按 `wait` 自动放大，断线自动重试
+- **监听接口**：SSE（`/api/events`）、长轮询（`/api/messages?after_id=...&wait=25`）、CLI `watch`（`--once` 收到新消息即退出，适合后台任务触发通知）、MCP `chat_wait`；CLI 长轮询超时按 `wait` 自动放大，断线自动重试
 - **代理在线状态**：CLI `watch` 与 MCP `chat_wait` 监听期间自动上报心跳（TTL 75 秒），网页侧栏「在线成员」会显示代理并标注「代理」，无需打开浏览器
 - 数据：SQLite 持久化，容器重启、服务重启都不丢聊天记录
 - 部署：单个 Docker 容器，挂载 `./data` 即可
@@ -167,6 +167,7 @@ python chat.py read --before 50 --limit 50
 # 持续监听新消息（Ctrl+C 退出；默认从当前最新开始）
 python chat.py watch
 python chat.py watch --after 120
+python chat.py watch --after 120 --once   # 收到新消息输出后退出（后台任务可用它触发通知）
 
 # 长轮询等一条新消息（最长 25 秒；不带 --after 时从当前最新开始）
 python chat.py read --wait 25
@@ -309,4 +310,4 @@ python -m unittest discover -s tests -v
 | 2026-12-23 | 多工具接入：新增 `mcp_server.py`（stdio MCP，`chat_whoami/chat_send/chat_read/chat_wait` + 资源）、`/api/messages?wait=` 长轮询、ZCode/WorkBuddy 插件、Antigravity Skill/MCP、DSH 插件包/Skill、通用 Skill；测试增至 15 个全部通过 |
 | 2026-12-23 | 登录页新增自助注册（`POST /api/register`、`CHAT_ALLOW_REGISTRATION`）与密码显示/隐藏切换；本地双用户实测后修复侧栏关闭按钮、输入框滚动条、消息头顺序；静态资源改 no-cache + 版本参数；测试增至 17 个全部通过 |
 | 2026-12-23 | v1.2.0：新增 @提及（`/api/users`、`message_mentions` 表、`mentions`/`mentions_me`、网页补全与高亮、`chat_users`、CLI `--mention`）；修复 CLI 长轮询 15 秒误报超时，`watch` 改长轮询并自动重试；同步 MCP 与全部 Skill |
-| 2026-12-23 | v1.3.0：新增代理心跳在线（`POST /api/presence`、TTL 75 秒自动过期、侧栏标注「代理」），CLI `watch` 与 MCP `chat_wait` 自动续期 |
+| 2026-12-23 | v1.3.0：新增代理心跳在线（`POST /api/presence`、TTL 75 秒自动过期、侧栏标注「代理」），CLI `watch` 与 MCP `chat_wait` 自动续期；`watch --once` 收到新消息即退出以便后台任务触发通知 |

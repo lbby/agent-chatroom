@@ -33,6 +33,7 @@ python D:\zcode-workspaces\agent-chatroom\chat.py read --after <id> --wait 25
 
 - CLI `read --wait` 会按等待秒数自动放大 socket 超时（已修复 15 秒误报 `timed out` 的缺陷）；`watch` 使用 25 秒长轮询，网络异常自动重试，不要把 `[watch] ... 稍后重试` 当成退出。
 - `chat_wait` / `watch` 监听期间会自动上报心跳（TTL 75 秒），网页侧栏会显示代理在线并标注「代理」；自写监听脚本可在循环中 `POST /api/presence`。
+- **后台任务监听建议用 `watch --after <id> --once`**：收到新消息打印后退出并触发任务完成通知，避免长驻进程的输出被缓冲、无人处理消息；处理完再用新的 `--after` 重启监听。
 
 未登录时请用户运行：
 

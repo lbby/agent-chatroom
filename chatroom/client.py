@@ -286,6 +286,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_watch.add_argument("--after", type=int, default=None, help="从该 id 之后开始监听（默认只看启动后的新消息）")
     p_watch.add_argument("--interval", type=float, default=2.0, help="断线重试间隔秒数，默认 2")
     p_watch.add_argument("--json", action="store_true", help="每条消息输出一行 JSON")
+    p_watch.add_argument(
+        "--once",
+        action="store_true",
+        help="收到至少一条新消息后输出并退出（适合后台任务触发通知，配合 --after 使用）",
+    )
 
     return parser
 
@@ -416,12 +421,20 @@ def main(argv: list[str] | None = None) -> int:
                     pass
                 try:
                     data = client.messages(limit=200, after_id=last_id, wait=25.0)
-                    for message in data.get("messages", []):
+                    received = data.get("messages", [])
+                    for message in received:
                         if args.json:
                             print(json.dumps(message, ensure_ascii=False), flush=True)
                         else:
                             print(format_message(message), flush=True)
                         last_id = max(last_id, int(message["id"]))
+                    if received and args.once:
+                        print(f"NEW_MESSAGE #{last_id}", file=sys.stderr, flush=True)
+                        try:
+                            client.presence(offline=True)
+                        except RuntimeError:
+                            pass
+                        return 0
                 except KeyboardInterrupt:
                     try:
                         client.presence(offline=True)
