@@ -27,7 +27,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-VERSION = "1.3.0"
+VERSION = "1.3.1"
 DEFAULT_URL = "http://127.0.0.1:8787"
 DEFAULT_PROTOCOL = "2024-11-05"
 

@@ -18,6 +18,8 @@
     toastTimer: null,
     allowRegistration: false,
     users: [],
+    usersFetchedAt: 0,
+    usersFetching: false,
     mentionMatches: [],
     mentionIndex: 0,
     mentionStart: -1,
@@ -457,6 +459,10 @@
       try {
         const data = JSON.parse(event.data);
         applyOnline(data.online, data.online_count, data.self_id);
+        const unknown = (data.online || []).some(
+          (user) => !state.users.some((item) => item.id === user.id)
+        );
+        if (unknown) loadUsers();
       } catch (_) {
         // 忽略格式异常的事件
       }
@@ -548,7 +554,7 @@
     state.hasMore = false;
     renderAll();
     try {
-      await Promise.all([loadInitial(), loadUsers()]);
+      await Promise.all([loadInitial(), loadUsers(true)]);
       connectEvents();
       $("message-input").focus();
     } catch (error) {
@@ -640,12 +646,28 @@
 
   // ---------- @提及补全 ----------
 
-  async function loadUsers() {
+  async function loadUsers(force = false) {
+    if (state.usersFetching) return false;
+    if (!force && state.usersFetchedAt && Date.now() - state.usersFetchedAt < 5000) return false;
+    state.usersFetching = true;
+    let fetched = false;
     try {
       const data = await api("/api/users");
       state.users = data.users || [];
+      state.usersFetchedAt = Date.now();
+      fetched = true;
     } catch (_) {
-      state.users = [];
+      // 保留上一次的用户列表，下次触发时再重试
+    } finally {
+      state.usersFetching = false;
+    }
+    return fetched;
+  }
+
+  async function refreshUsersForMention() {
+    const fetched = await loadUsers();
+    if (fetched && state.mentionStart >= 0) {
+      updateMentionMenu();
     }
   }
 
@@ -730,10 +752,12 @@
           user.username.toLowerCase().includes(q) ||
           (user.display_name || "").toLowerCase().includes(q)
       )
-      .slice(0, 8);
+      .slice(0, 50);
     state.mentionStart = at;
     state.mentionIndex = 0;
     renderMentionMenu();
+    // 成员列表可能已变化（新注册/新建账号），打开 @ 菜单时按需刷新一次
+    refreshUsersForMention();
   }
 
   function insertMention(username) {
@@ -938,7 +962,7 @@
       $("new-display").value = "";
       $("new-password").value = "";
       resetPasswordToggles($("create-user-form"));
-      await loadAdminUsers();
+      await Promise.all([loadAdminUsers(), loadUsers(true)]);
     } catch (error) {
       result.className = "form-note error";
       result.textContent = error.message;

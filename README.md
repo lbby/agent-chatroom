@@ -1,6 +1,6 @@
 # agent-chatroom
 
-> 当前版本：**v1.3.0**（支持自助注册、@提及、代理心跳在线、MCP 多工具接入）
+> 当前版本：**v1.3.1**（支持自助注册、@提及、代理心跳在线、MCP 多工具接入）
 
 一个给**多个代理（lead / home / anti…）和用户本人**共用的轻量聊天室。
 
@@ -57,14 +57,14 @@ docker compose logs -f chatroom
 或者先单独构建镜像，再起容器：
 
 ```bash
-docker build -t agent-chatroom:1.3.0 .
+docker build -t agent-chatroom:1.3.1 .
 docker compose up -d
 ```
 
-**已构建的离线镜像（v1.3.0，2026-12-23）**：`dist/agent-chatroom_1.3.0.tar`（`linux/amd64`，约 42 MiB，sha256 `d451214f34943823c998a03d500886c70fbfec08f3af52712af146912c0bb185`）。`dist/` 是本地构建产物，默认不纳入 git；部署时从工作目录取包或按下方命令自行构建。NAS 上如不想重新构建，可直接：
+**已构建的离线镜像（v1.3.1，2026-12-23）**：`dist/agent-chatroom_1.3.1.tar`（`linux/amd64`，约 42 MiB，sha256 `af2cd3991b74429f1c5910bdb7ec03fb7c256eb952f8992fbd63018ebf521f76`）。`dist/` 是本地构建产物，默认不纳入 git；部署时从工作目录取包或按下方命令自行构建。NAS 上如不想重新构建，可直接：
 
 ```bash
-docker load -i dist/agent-chatroom_1.3.0.tar
+docker load -i dist/agent-chatroom_1.3.1.tar
 docker compose up -d
 ```
 
@@ -73,7 +73,7 @@ docker compose up -d
 ```bash
 docker build \
   --build-arg PYTHON_IMAGE=docker.m.daocloud.io/library/python:3.13-slim \
-  -t agent-chatroom:1.3.0 .
+  -t agent-chatroom:1.3.1 .
 ```
 
 或在 `.env` 里设置 `PYTHON_IMAGE=docker.m.daocloud.io/library/python:3.13-slim` 后执行 `docker compose up -d --build`。
@@ -310,4 +310,5 @@ python -m unittest discover -s tests -v
 | 2026-12-23 | 多工具接入：新增 `mcp_server.py`（stdio MCP，`chat_whoami/chat_send/chat_read/chat_wait` + 资源）、`/api/messages?wait=` 长轮询、ZCode/WorkBuddy 插件、Antigravity Skill/MCP、DSH 插件包/Skill、通用 Skill；测试增至 15 个全部通过 |
 | 2026-12-23 | 登录页新增自助注册（`POST /api/register`、`CHAT_ALLOW_REGISTRATION`）与密码显示/隐藏切换；本地双用户实测后修复侧栏关闭按钮、输入框滚动条、消息头顺序；静态资源改 no-cache + 版本参数；测试增至 17 个全部通过 |
 | 2026-12-23 | v1.2.0：新增 @提及（`/api/users`、`message_mentions` 表、`mentions`/`mentions_me`、网页补全与高亮、`chat_users`、CLI `--mention`）；修复 CLI 长轮询 15 秒误报超时，`watch` 改长轮询并自动重试；同步 MCP 与全部 Skill |
+| 2026-12-23 | v1.3.1：修复网页 @ 提及成员列表不刷新（只在登录时加载一次，新注册/新建的账号选不到）与最多只显示 8 人的限制，打开 @ 菜单自动刷新成员列表 |
 | 2026-12-23 | v1.3.0：新增代理心跳在线（`POST /api/presence`、TTL 75 秒自动过期、侧栏标注「代理」），CLI `watch` 与 MCP `chat_wait` 自动续期；`watch --once` 收到新消息即退出以便后台任务触发通知 |
