@@ -17,8 +17,9 @@ from urllib.parse import parse_qs, urlsplit
 from . import __version__
 from .auth import USERNAME_RE, create_token, verify_password, verify_token
 from .config import Config
-from .db import Database, DuplicateUserError, annotate_mentions_me
+from .db import Database, DuplicateRoomError, DuplicateUserError, annotate_mentions_me
 from .mentions import resolve_mentions
+from .stt import SpeechRecognizer, SttUnavailable
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 COOKIE_NAME = "chat_session"
@@ -27,6 +28,8 @@ MAX_MESSAGE_CHARS = 4000
 MIN_PASSWORD_LENGTH = 6
 MIN_DISPLAY_LENGTH = 1
 MAX_DISPLAY_LENGTH = 32
+MAX_ROOM_NAME_LENGTH = 32
+MAX_STT_BYTES = 10 * 1024 * 1024
 
 STATIC_TYPES = {
     ".html": "text/html; charset=utf-8",
@@ -63,10 +66,12 @@ class ChatState:
         self.version = 0
         self.presence: dict[int, int] = {}
         self.heartbeats: dict[int, float] = {}
+        self.stt = SpeechRecognizer()
         self.generated_admin_password: str | None = None
         self._bootstrap()
 
     def _bootstrap(self) -> None:
+        self.db.ensure_default_room(self.config.room_name)
         if self.db.count_users() == 0:
             password = self.config.admin_password or generate_password()
             if not self.config.admin_password:
@@ -353,6 +358,7 @@ class ChatHandler(BaseHTTPRequestHandler):
                     "room_name": self.state.config.room_name,
                     "version": __version__,
                     "allow_registration": self.state.config.allow_registration,
+                    "stt": self.state.stt.available,
                 },
             )
             return
@@ -388,6 +394,12 @@ class ChatHandler(BaseHTTPRequestHandler):
             if not auth:
                 return
             self._send_json(200, {"users": self.state.db.list_users()})
+            return
+        if path == "/api/rooms":
+            auth = self._require_auth()
+            if not auth:
+                return
+            self._send_json(200, {"rooms": self.state.db.list_rooms()})
             return
         if path == "/api/messages":
             self._handle_list_messages(query)
@@ -429,6 +441,12 @@ class ChatHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/messages":
             self._handle_create_message()
+            return
+        if path == "/api/rooms":
+            self._handle_create_room()
+            return
+        if path == "/api/stt":
+            self._handle_stt()
             return
         if path == "/api/admin/users":
             self._handle_admin_create_user()
@@ -579,6 +597,75 @@ class ChatHandler(BaseHTTPRequestHandler):
             self.state.heartbeat(user["id"], ttl)
         self._send_json(200, self.state.presence_payload(user["id"]))
 
+    # ---- 聊天室（房间） ----
+
+    def _handle_create_room(self) -> None:
+        auth = self._require_auth()
+        if not auth:
+            return
+        user, via_bearer = auth
+        if not self._require_csrf(via_bearer):
+            return
+        data = self._read_json()
+        if data is None:
+            return
+        name = str(data.get("name", "")).strip()
+        if not name:
+            self._error(HTTPStatus.BAD_REQUEST, "聊天室名称不能为空")
+            return
+        if len(name) > MAX_ROOM_NAME_LENGTH:
+            self._error(HTTPStatus.BAD_REQUEST, f"聊天室名称不能超过 {MAX_ROOM_NAME_LENGTH} 个字符")
+            return
+        try:
+            room = self.state.db.create_room(name, user["id"])
+        except DuplicateRoomError as exc:
+            self._error(HTTPStatus.CONFLICT, str(exc))
+            return
+        self._send_json(201, {"room": room})
+
+    @staticmethod
+    def _room_id_from_value(raw: object) -> int | None:
+        if raw in (None, ""):
+            return 1
+        try:
+            room_id = int(str(raw))
+        except (TypeError, ValueError):
+            return None
+        return room_id if room_id > 0 else None
+
+    # ---- 语音识别（语音输入） ----
+
+    def _handle_stt(self) -> None:
+        auth = self._require_auth()
+        if not auth:
+            return
+        _, via_bearer = auth
+        if not self._require_csrf(via_bearer):
+            return
+        if not self.state.stt.available:
+            self._error(HTTPStatus.SERVICE_UNAVAILABLE, "语音识别模型未就绪")
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            length = 0
+        if length <= 0:
+            self._error(HTTPStatus.BAD_REQUEST, "缺少音频数据")
+            return
+        if length > MAX_STT_BYTES:
+            self._error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "音频过大（最多 10 MB）")
+            return
+        data = self.rfile.read(length)
+        try:
+            text = self.state.stt.recognize_wav(data)
+        except ValueError as exc:
+            self._error(HTTPStatus.BAD_REQUEST, str(exc))
+            return
+        except SttUnavailable as exc:
+            self._error(HTTPStatus.SERVICE_UNAVAILABLE, str(exc))
+            return
+        self._send_json(200, {"text": text})
+
     # ---- 消息 ----
 
     def _handle_list_messages(self, query: dict[str, list[str]]) -> None:
@@ -586,8 +673,15 @@ class ChatHandler(BaseHTTPRequestHandler):
         if not auth:
             return
         user, _ = auth
+        room_id = self._room_id_from_value((query.get("room_id") or ["1"])[0])
+        if room_id is None:
+            self._error(HTTPStatus.BAD_REQUEST, "room_id 无效")
+            return
+        if not self.state.db.get_room(room_id):
+            self._error(HTTPStatus.NOT_FOUND, "聊天室不存在")
+            return
         try:
-            limit = int((query.get("limit") or ["80"])[0])
+            limit = int((query.get("limit") or ["50"])[0])
             before_raw = (query.get("before_id") or [""])[0]
             after_raw = (query.get("after_id") or [""])[0]
             wait_raw = (query.get("wait") or [""])[0]
@@ -610,7 +704,7 @@ class ChatHandler(BaseHTTPRequestHandler):
             with self.state.cond:
                 version = self.state.version
             messages, has_more = self.state.db.list_messages(
-                limit=limit, before_id=before_id, after_id=after_id
+                limit=limit, before_id=before_id, after_id=after_id, room_id=room_id
             )
             while not messages:
                 remaining = wait_seconds - (time.monotonic() - started)
@@ -622,18 +716,19 @@ class ChatHandler(BaseHTTPRequestHandler):
                         self.state.cond.wait(timeout=remaining)
                     version = self.state.version
                 messages, has_more = self.state.db.list_messages(
-                    limit=limit, before_id=before_id, after_id=after_id
+                    limit=limit, before_id=before_id, after_id=after_id, room_id=room_id
                 )
         else:
             messages, has_more = self.state.db.list_messages(
-                limit=limit, before_id=before_id, after_id=after_id
+                limit=limit, before_id=before_id, after_id=after_id, room_id=room_id
             )
         self._send_json(
             200,
             {
                 "messages": annotate_mentions_me(messages, user["id"]),
                 "has_more": has_more,
-                "max_id": self.state.db.max_message_id(),
+                "max_id": self.state.db.max_message_id(room_id),
+                "room_id": room_id,
                 "timed_out": timed_out,
             },
         )
@@ -659,6 +754,13 @@ class ChatHandler(BaseHTTPRequestHandler):
         client_id = data.get("client_id")
         if client_id is not None:
             client_id = str(client_id).strip()[:64] or None
+        room_id = self._room_id_from_value(data.get("room_id"))
+        if room_id is None:
+            self._error(HTTPStatus.BAD_REQUEST, "room_id 无效")
+            return
+        if not self.state.db.get_room(room_id):
+            self._error(HTTPStatus.NOT_FOUND, "聊天室不存在")
+            return
         explicit_mentions = data.get("mentions")
         if explicit_mentions is not None:
             if not isinstance(explicit_mentions, list) or len(explicit_mentions) > 50:
@@ -669,7 +771,9 @@ class ChatHandler(BaseHTTPRequestHandler):
         except ValueError as exc:
             self._error(HTTPStatus.BAD_REQUEST, str(exc))
             return
-        message, created = self.state.db.create_message(user["id"], text, client_id, mention_ids)
+        message, created = self.state.db.create_message(
+            user["id"], text, client_id, mention_ids, room_id=room_id
+        )
         annotate_mentions_me([message], user["id"])
         if created:
             self.state.notify()
@@ -682,11 +786,18 @@ class ChatHandler(BaseHTTPRequestHandler):
         if not auth:
             return
         user, _ = auth
+        room_id = self._room_id_from_value((query.get("room_id") or ["1"])[0])
+        if room_id is None:
+            self._error(HTTPStatus.BAD_REQUEST, "room_id 无效")
+            return
+        if not self.state.db.get_room(room_id):
+            self._error(HTTPStatus.NOT_FOUND, "聊天室不存在")
+            return
         try:
             after_raw = (query.get("after_id") or [""])[0]
             if not after_raw:
                 after_raw = self.headers.get("Last-Event-ID", "").strip()
-            last_id = int(after_raw) if after_raw else self.state.db.max_message_id()
+            last_id = int(after_raw) if after_raw else self.state.db.max_message_id(room_id)
         except ValueError:
             self._error(HTTPStatus.BAD_REQUEST, "after_id 无效")
             return
@@ -727,7 +838,7 @@ class ChatHandler(BaseHTTPRequestHandler):
             while not getattr(self.server, "stop_event", threading.Event()).is_set():
                 with self.state.cond:
                     version_before = self.state.version
-                messages, _ = self.state.db.list_messages(after_id=last_id, limit=200)
+                messages, _ = self.state.db.list_messages(after_id=last_id, limit=200, room_id=room_id)
                 for message in messages:
                     annotate_mentions_me([message], user["id"])
                     if not send_event("message", {"message": message}, message["id"]):

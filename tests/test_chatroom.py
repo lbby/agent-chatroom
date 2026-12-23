@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 import unittest
+import wave
 from pathlib import Path
 from unittest import mock
 
@@ -77,11 +78,17 @@ class ChatroomTestCase(unittest.TestCase):
         csrf: bool = False,
         headers: dict[str, str] | None = None,
         timeout: float = 5,
+        raw_body: bytes | None = None,
+        content_type: str | None = None,
     ) -> tuple[int, bytes, dict[str, str]]:
         connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)
         request_headers = dict(headers or {})
         body = None
-        if payload is not None:
+        if raw_body is not None:
+            body = raw_body
+            if content_type:
+                request_headers["Content-Type"] = content_type
+        elif payload is not None:
             body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
             request_headers["Content-Type"] = "application/json"
         if token:
@@ -685,6 +692,79 @@ class ChatroomTestCase(unittest.TestCase):
             status, _, _ = self.request_json("GET", f"/api/messages?{query}", token=token)
             self.assertEqual(status, 400, query)
 
+    # ---- 聊天室（多房间）与语音识别 ----
+
+    def test_rooms_multi_room_and_stt(self) -> None:
+        token, cookie, _ = self.login("lead", "leadpass")
+        status, data, _ = self.request_json("GET", "/api/rooms", token=token)
+        self.assertEqual(status, 200)
+        self.assertEqual([room["name"] for room in data["rooms"]], ["大厅"])
+
+        status, data, _ = self.request_json(
+            "POST", "/api/rooms", {"name": "项目A"}, token=token, csrf=True
+        )
+        self.assertEqual(status, 201, data)
+        room_id = data["room"]["id"]
+        self.assertGreater(room_id, 1)
+
+        status, _, _ = self.request_json(
+            "POST", "/api/rooms", {"name": "项目A"}, token=token, csrf=True
+        )
+        self.assertEqual(status, 409)
+        status, _, _ = self.request_json("POST", "/api/rooms", {"name": " "}, token=token, csrf=True)
+        self.assertEqual(status, 400)
+
+        for rid, text in ((1, "大厅消息"), (room_id, "房间消息")):
+            status, data, _ = self.request_json(
+                "POST", "/api/messages", {"text": text, "room_id": rid}, token=token
+            )
+            self.assertEqual(status, 201, data)
+            self.assertEqual(data["message"]["room_id"], rid)
+
+        status, data, _ = self.request_json("GET", f"/api/messages?room_id={room_id}", token=token)
+        self.assertEqual([message["text"] for message in data["messages"]], ["房间消息"])
+        self.assertEqual(data["room_id"], room_id)
+        status, data, _ = self.request_json("GET", "/api/messages?room_id=1", token=token)
+        self.assertEqual([message["text"] for message in data["messages"]], ["大厅消息"])
+        status, _, _ = self.request_json("GET", "/api/messages?room_id=999", token=token)
+        self.assertEqual(status, 404)
+
+        # 语音识别：模型不可用时返回 503；可用时把识别文本返回并支持鉴权/CSRF 校验
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as wav:
+            wav.setnchannels(1)
+            wav.setsampwidth(2)
+            wav.setframerate(16000)
+            wav.writeframes(b"\x00\x00" * 1600)
+        wav_bytes = buf.getvalue()
+
+        self.state.stt = mock.Mock(available=False, recognize_wav=mock.Mock(return_value=""))
+        status, _, _ = self.request_json(
+            "POST", "/api/stt", raw_body=wav_bytes, content_type="audio/wav", token=token, csrf=True
+        )
+        self.assertEqual(status, 503)
+
+        self.state.stt = mock.Mock(available=True, recognize_wav=mock.Mock(return_value="你好世界"))
+        status, _, _ = self.request_json(
+            "POST", "/api/stt", raw_body=wav_bytes, content_type="audio/wav", cookie=cookie
+        )
+        self.assertEqual(status, 403)
+        status, data, _ = self.request_json(
+            "POST", "/api/stt", raw_body=wav_bytes, content_type="audio/wav", cookie=cookie, csrf=True
+        )
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["text"], "你好世界")
+        self.state.stt.recognize_wav.assert_called_once()
+
+        from chatroom.stt import normalize_text, parse_wav
+
+        self.assertEqual(normalize_text("你 好 世 界"), "你好世界")
+        status, data, headers = self.request_json("GET", "/api/config")
+        self.assertIn("stt", data)
+        rate, frames = parse_wav(wav_bytes)
+        self.assertEqual(rate, 16000)
+        self.assertEqual(len(frames), 3200)
+
     # ---- MCP 与工具接入 ----
 
     def test_mcp_stdio_server(self) -> None:
@@ -739,8 +819,14 @@ class ChatroomTestCase(unittest.TestCase):
         tools = call({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
         tool_names = {tool["name"] for tool in tools["result"]["tools"]}
         self.assertEqual(
-            tool_names, {"chat_whoami", "chat_users", "chat_send", "chat_read", "chat_wait"}
+            tool_names,
+            {"chat_whoami", "chat_users", "chat_rooms", "chat_send", "chat_read", "chat_wait"},
         )
+        rooms = call(
+            {"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {"name": "chat_rooms", "arguments": {}}}
+        )
+        self.assertFalse(rooms["result"]["isError"])
+        self.assertIn("大厅", rooms["result"]["content"][0]["text"])
 
         users = call(
             {"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "chat_users", "arguments": {}}}

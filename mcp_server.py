@@ -27,7 +27,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-VERSION = "1.3.1"
+VERSION = "1.4.0"
 DEFAULT_URL = "http://127.0.0.1:8787"
 DEFAULT_PROTOCOL = "2024-11-05"
 
@@ -218,6 +218,9 @@ class ChatGateway:
     def users(self) -> dict:
         return self.request("GET", "/api/users")
 
+    def rooms(self) -> dict:
+        return self.request("GET", "/api/rooms")
+
     def presence(self, *, offline: bool = False, ttl: float | None = None) -> dict:
         payload: dict[str, Any] = {"offline": True} if offline else {}
         if ttl is not None and not offline:
@@ -229,8 +232,9 @@ class ChatGateway:
         text: str,
         client_id: str | None = None,
         mentions: list[str] | None = None,
+        room_id: int = 1,
     ) -> dict:
-        payload: dict[str, Any] = {"text": text}
+        payload: dict[str, Any] = {"text": text, "room_id": int(room_id)}
         if client_id:
             payload["client_id"] = client_id
         if mentions:
@@ -244,8 +248,11 @@ class ChatGateway:
         before_id: int | None = None,
         after_id: int | None = None,
         wait: float | None = None,
+        room_id: int | None = 1,
     ) -> dict:
         params: dict[str, str] = {"limit": str(limit)}
+        if room_id is not None:
+            params["room_id"] = str(int(room_id))
         if before_id is not None:
             params["before_id"] = str(before_id)
         if after_id is not None:
@@ -301,6 +308,11 @@ TOOLS: list[dict] = [
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
     },
     {
+        "name": "chat_rooms",
+        "description": "查看所有聊天室列表（id、名称、消息数），用于选择 room 参数。",
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    {
         "name": "chat_users",
         "description": "查看聊天室全部成员（用户名、显示名、角色），用于确定 @提及 的目标。",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
@@ -321,6 +333,10 @@ TOOLS: list[dict] = [
                     "maxItems": 50,
                     "description": "可选：显式提及的用户名列表；不存在的用户名会报错",
                 },
+                "room": {
+                    "type": "string",
+                    "description": "可选：目标聊天室 id 或名称，默认大厅(1)",
+                },
                 "client_id": {
                     "type": "string",
                     "maxLength": 64,
@@ -340,6 +356,7 @@ TOOLS: list[dict] = [
                 "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50},
                 "before_id": {"type": "integer", "minimum": 0, "description": "读取该 id 之前的消息"},
                 "after_id": {"type": "integer", "minimum": 0, "description": "读取该 id 之后的消息"},
+                "room": {"type": "string", "description": "可选：聊天室 id 或名称，默认大厅(1)"},
             },
             "additionalProperties": False,
         },
@@ -362,6 +379,7 @@ TOOLS: list[dict] = [
                     "description": "最长等待秒数",
                 },
                 "limit": {"type": "integer", "minimum": 1, "maximum": 200, "default": 100},
+                "room": {"type": "string", "description": "可选：聊天室 id 或名称，默认大厅(1)"},
             },
             "additionalProperties": False,
         },
@@ -388,7 +406,7 @@ class ChatroomMCPServer:
     def __init__(self) -> None:
         self.settings = Settings()
         self.gateway = ChatGateway(self.settings)
-        self.last_seen_id: int | None = None
+        self.last_seen_by_room: dict[int, int] = {}
 
     # ---- MCP 协议 ----
 
@@ -412,9 +430,10 @@ class ChatroomMCPServer:
                     },
                     "serverInfo": {"name": "agent-chatroom", "version": VERSION},
                     "instructions": (
-                        "这是一个共享聊天室。用 chat_whoami 查看身份，chat_users 查看成员，"
+                        "这是一个共享聊天室。用 chat_whoami 查看身份，chat_users 查看成员，chat_rooms 查看聊天室，"
                         "chat_read 读记录，chat_send 发消息（文本中 @用户名 或在 mentions 中指定可提及某人），"
                         "chat_wait 长轮询等待新消息（最多 30 秒）。监听时循环调用 chat_wait，不要空转。"
+                        "支持可选 room 参数（房间 id 或名称，默认大厅）。"
                     ),
                 },
             )
@@ -475,10 +494,32 @@ class ChatroomMCPServer:
 
     # ---- 工具实现 ----
 
+    def _room_id(self, ref: Any) -> int:
+        if ref is None or str(ref).strip() == "":
+            return 1
+        text = str(ref).strip()
+        if text.isdigit():
+            return int(text)
+        rooms = self.gateway.rooms().get("rooms", [])
+        lowered = text.casefold()
+        for room in rooms:
+            if str(room.get("name", "")).casefold() == lowered:
+                return int(room["id"])
+        raise ChatError(f"聊天室不存在：{text}（用 chat_rooms 查看可用聊天室）")
+
     def call_tool(self, name: str, arguments: dict) -> dict:
         if name == "chat_whoami":
             data = self.gateway.whoami()
             return tool_result(self._format_whoami(data), data)
+        if name == "chat_rooms":
+            data = self.gateway.rooms()
+            rooms = data.get("rooms", [])
+            lines = [
+                f"#{room.get('id')} {room.get('name')} · {room.get('message_count', 0)} 条"
+                for room in rooms
+            ]
+            text = "聊天室列表：\n" + "\n".join(lines) if lines else "（没有聊天室）"
+            return tool_result(text, data)
         if name == "chat_users":
             data = self.gateway.users()
             users = data.get("users", [])
@@ -502,10 +543,13 @@ class ChatroomMCPServer:
                     isinstance(item, str) for item in mentions
                 ):
                     raise ChatError("mentions 必须是最多 50 个用户名的字符串数组")
-            data = self.gateway.send(text, client_id or str(uuid.uuid4()), mentions)
+            room_id = self._room_id(arguments.get("room"))
+            data = self.gateway.send(text, client_id or str(uuid.uuid4()), mentions, room_id=room_id)
             message = data.get("message", {})
             if message:
-                self.last_seen_id = max(self.last_seen_id or 0, int(message.get("id", 0)))
+                self.last_seen_by_room[room_id] = max(
+                    self.last_seen_by_room.get(room_id, 0), int(message.get("id", 0))
+                )
             return tool_result(
                 "已发送：" + (format_message(message) if message else "（服务端未返回消息）"),
                 data,
@@ -514,24 +558,33 @@ class ChatroomMCPServer:
             limit = self._int_arg(arguments, "limit", 50, 1, 200)
             before_id = self._optional_int(arguments, "before_id")
             after_id = self._optional_int(arguments, "after_id")
-            data = self.gateway.messages(limit=limit, before_id=before_id, after_id=after_id)
+            room_id = self._room_id(arguments.get("room"))
+            data = self.gateway.messages(
+                limit=limit, before_id=before_id, after_id=after_id, room_id=room_id
+            )
             messages = data.get("messages", [])
             if after_id is None and before_id is None and messages:
-                self.last_seen_id = max(self.last_seen_id or 0, int(data.get("max_id") or 0))
+                self.last_seen_by_room[room_id] = max(
+                    self.last_seen_by_room.get(room_id, 0), int(data.get("max_id") or 0)
+                )
             elif messages and after_id is not None:
-                self.last_seen_id = max(self.last_seen_id or 0, int(messages[-1]["id"]))
+                self.last_seen_by_room[room_id] = max(
+                    self.last_seen_by_room.get(room_id, 0), int(messages[-1]["id"])
+                )
             return tool_result(format_messages(messages), data)
         if name == "chat_wait":
             return self._tool_wait(arguments)
         raise ChatError(f"未知工具：{name}")
 
     def _tool_wait(self, arguments: dict) -> dict:
+        room_id = self._room_id(arguments.get("room"))
         after_id = self._optional_int(arguments, "after_id")
         if after_id is None:
-            if self.last_seen_id is None:
+            if room_id not in self.last_seen_by_room:
                 # 第一次监听：从当前最新消息之后开始，避免一上来把全部历史倒出来
-                self.last_seen_id = int(self.gateway.messages(limit=1).get("max_id") or 0)
-            after_id = self.last_seen_id
+                latest = self.gateway.messages(limit=1, room_id=room_id)
+                self.last_seen_by_room[room_id] = int(latest.get("max_id") or 0)
+            after_id = self.last_seen_by_room[room_id]
         timeout = self._float_arg(arguments, "timeout_seconds", 25.0, 1.0, 30.0)
         limit = self._int_arg(arguments, "limit", 100, 1, 200)
         # 监听期间上报心跳，网页侧栏即可看到该代理在线；心跳失败不影响读消息
@@ -540,20 +593,25 @@ class ChatroomMCPServer:
         except ChatError:
             pass
         started = time.monotonic()
-        data = self.gateway.messages(limit=limit, after_id=after_id, wait=timeout)
+        data = self.gateway.messages(
+            limit=limit, after_id=after_id, wait=timeout, room_id=room_id
+        )
         elapsed = round(time.monotonic() - started, 3)
         messages = data.get("messages", [])
         if messages:
-            self.last_seen_id = max(self.last_seen_id or 0, int(messages[-1]["id"]))
+            self.last_seen_by_room[room_id] = max(
+                self.last_seen_by_room.get(room_id, 0), int(messages[-1]["id"])
+            )
         timed_out = bool(data.get("timed_out")) and not messages
         structured = {
             "after_id": after_id,
+            "room_id": room_id,
             "messages": messages,
             "count": len(messages),
             "timed_out": timed_out,
             "waited_seconds": elapsed,
             "max_id": data.get("max_id"),
-            "last_seen_id": self.last_seen_id,
+            "last_seen_id": self.last_seen_by_room.get(room_id),
         }
         if messages:
             text = format_messages(messages)
@@ -575,7 +633,7 @@ class ChatroomMCPServer:
             f"房间：{data.get('room_name', '大厅')}",
             f"在线（网页/实时连接）：{data.get('online_count', len(online))} 人"
             + (f" — {names}" if names else ""),
-            f"最近已读位置：#{self.last_seen_id if self.last_seen_id is not None else '（未开始）'}",
+            f"最近已读位置：#{self.last_seen_by_room.get(1, '（未开始）')}",
         ]
         return "\n".join(lines)
 

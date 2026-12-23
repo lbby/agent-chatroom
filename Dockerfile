@@ -11,7 +11,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 COPY chatroom ./chatroom
+COPY models ./models
+COPY requirements.txt ./
 COPY server.py manage.py chat.py mcp_server.py ./
+
+RUN pip install --no-cache-dir -r requirements.txt
 
 RUN useradd --create-home --uid 10001 appuser \
     && mkdir -p /data \

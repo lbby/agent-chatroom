@@ -20,6 +20,16 @@
     users: [],
     usersFetchedAt: 0,
     usersFetching: false,
+    rooms: [],
+    roomId: 1,
+    sttAvailable: false,
+    voiceAlert: false,
+    lastVoiceAt: 0,
+    recording: false,
+    mediaRecorder: null,
+    mediaStream: null,
+    audioChunks: [],
+    recordingTimer: null,
     mentionMatches: [],
     mentionIndex: 0,
     mentionStart: -1,
@@ -299,6 +309,7 @@
 
   function receiveMessage(message) {
     if (!message || state.messageIds.has(message.id)) return;
+    if (message.room_id != null && Number(message.room_id) !== Number(state.roomId)) return;
     state.messageIds.add(message.id);
     state.messages.push(message);
     if (message.id > state.lastId) state.lastId = message.id;
@@ -308,10 +319,11 @@
     const shouldStick = isNearBottom();
     const own = state.user && message.user.id === state.user.id;
     container.appendChild(buildMessageElement(message));
+    const author = message.user.display_name || message.user.username;
     if (message.mentions_me && !own) {
-      const author = message.user.display_name || message.user.username;
       showToast(`${author} 在消息中 @ 了你`);
     }
+    if (!own) notifyNewMessage(message, author);
     if (own || shouldStick) {
       scrollToBottom();
     } else {
@@ -321,7 +333,7 @@
   }
 
   async function loadInitial() {
-    const data = await api("/api/messages?limit=80");
+    const data = await api(`/api/messages?room_id=${state.roomId}&limit=50`);
     state.messages = data.messages || [];
     state.messageIds = new Set(state.messages.map((message) => message.id));
     state.hasMore = Boolean(data.has_more);
@@ -339,7 +351,7 @@
     button.textContent = "加载中…";
     try {
       const firstId = state.messages[0].id;
-      const data = await api(`/api/messages?before_id=${firstId}&limit=60`);
+      const data = await api(`/api/messages?room_id=${state.roomId}&before_id=${firstId}&limit=50`);
       const older = (data.messages || []).filter((message) => !state.messageIds.has(message.id));
       if (older.length) {
         older.forEach((message) => state.messageIds.add(message.id));
@@ -354,6 +366,84 @@
       button.disabled = false;
       updateLoadMore();
     }
+  }
+
+  // ---------- 聊天室（房间） ----------
+
+  async function loadRooms() {
+    try {
+      const data = await api("/api/rooms");
+      state.rooms = data.rooms || [];
+    } catch (_) {
+      state.rooms = [];
+    }
+    renderRooms();
+  }
+
+  function renderRooms() {
+    const list = $("room-list");
+    if (!list) return;
+    list.replaceChildren();
+    state.rooms.forEach((room) => {
+      const li = document.createElement("li");
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = `room-item${room.id === state.roomId ? " active" : ""}`;
+      const name = document.createElement("span");
+      name.className = "room-name";
+      name.textContent = room.name;
+      const count = document.createElement("span");
+      count.className = "room-count";
+      count.textContent = String(room.message_count ?? 0);
+      button.append(name, count);
+      button.addEventListener("click", () => switchRoom(room.id));
+      li.appendChild(button);
+      list.appendChild(li);
+    });
+    $("room-count").textContent = String(state.rooms.length || 1);
+  }
+
+  async function switchRoom(roomId) {
+    if (Number(roomId) === Number(state.roomId)) return;
+    const room = state.rooms.find((item) => item.id === Number(roomId));
+    if (!room) return;
+    stopEvents();
+    closeMentionMenu();
+    state.roomId = room.id;
+    state.roomName = room.name;
+    state.messages = [];
+    state.messageIds = new Set();
+    state.lastId = 0;
+    state.hasMore = false;
+    updateRoomLabels(room.name);
+    renderRooms();
+    renderAll();
+    $("app-view").classList.remove("sidebar-open");
+    try {
+      await loadInitial();
+      connectEvents();
+    } catch (error) {
+      if (error.status === 401) {
+        showLogin();
+      } else {
+        showToast(error.message);
+      }
+    }
+  }
+
+  async function createRoom(name) {
+    const data = await api("/api/rooms", {
+      method: "POST",
+      body: JSON.stringify({ name }),
+    });
+    await loadRooms();
+    if (data.room) {
+      const room = data.room;
+      if (!state.rooms.some((item) => item.id === room.id)) state.rooms.push(room);
+      renderRooms();
+      await switchRoom(room.id);
+    }
+    return data.room;
   }
 
   // ---------- 在线状态 ----------
@@ -433,7 +523,9 @@
       if (busy) return;
       busy = true;
       try {
-        const data = await api(`/api/messages?after_id=${state.lastId}&limit=100`);
+        const data = await api(
+          `/api/messages?room_id=${state.roomId}&after_id=${state.lastId}&limit=100`
+        );
         (data.messages || []).forEach(receiveMessage);
         setConnection("connected", "已连接");
       } catch (error) {
@@ -451,7 +543,9 @@
       return;
     }
     setConnection("connecting", "连接中…");
-    const source = new EventSource(`/api/events?after_id=${state.lastId}`);
+    const source = new EventSource(
+      `/api/events?room_id=${state.roomId}&after_id=${state.lastId}`
+    );
     state.eventSource = source;
     source.onopen = () => setConnection("connected", "已连接");
     source.onerror = () => setConnection("error", "重连中…");
@@ -554,7 +648,15 @@
     state.hasMore = false;
     renderAll();
     try {
-      await Promise.all([loadInitial(), loadUsers(true)]);
+      await loadUsers(true);
+      await loadRooms();
+      const room = state.rooms.find((item) => item.id === state.roomId) || state.rooms[0];
+      if (room) {
+        state.roomId = room.id;
+        updateRoomLabels(room.name);
+        renderRooms();
+      }
+      await loadInitial();
       connectEvents();
       $("message-input").focus();
     } catch (error) {
@@ -769,6 +871,277 @@
     input.focus();
   }
 
+  // ---------- 新消息语音提醒 ----------
+
+  let voiceAudioCtx = null;
+
+  function updateVoiceAlertButton() {
+    const button = $("voice-alert-btn");
+    if (!button) return;
+    button.textContent = `语音提醒：${state.voiceAlert ? "开" : "关"}`;
+    button.classList.toggle("active", state.voiceAlert);
+    button.setAttribute("aria-pressed", String(state.voiceAlert));
+  }
+
+  function initVoiceAlert() {
+    try {
+      state.voiceAlert = localStorage.getItem("chatroom_voice_alert") === "1";
+    } catch (_) {
+      state.voiceAlert = false;
+    }
+    updateVoiceAlertButton();
+  }
+
+  function playChime() {
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      if (!voiceAudioCtx) voiceAudioCtx = new Ctx();
+      if (voiceAudioCtx.state === "suspended") voiceAudioCtx.resume();
+      const now = voiceAudioCtx.currentTime;
+      [880, 1175].forEach((freq, index) => {
+        const osc = voiceAudioCtx.createOscillator();
+        const gain = voiceAudioCtx.createGain();
+        osc.type = "sine";
+        osc.frequency.value = freq;
+        const start = now + index * 0.12;
+        gain.gain.setValueAtTime(0.0001, start);
+        gain.gain.exponentialRampToValueAtTime(0.16, start + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.18);
+        osc.connect(gain).connect(voiceAudioCtx.destination);
+        osc.start(start);
+        osc.stop(start + 0.2);
+      });
+    } catch (_) {
+      // 忽略音频播放失败
+    }
+  }
+
+  function speakNotice(text) {
+    if (!state.voiceAlert || !("speechSynthesis" in window)) return;
+    try {
+      window.speechSynthesis.cancel();
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.lang = "zh-CN";
+      utterance.rate = 1.12;
+      utterance.volume = 0.9;
+      window.speechSynthesis.speak(utterance);
+    } catch (_) {
+      // 忽略语音合成失败
+    }
+  }
+
+  function notifyNewMessage(message, author) {
+    if (!state.voiceAlert) return;
+    const now = Date.now();
+    if (now - state.lastVoiceAt < 1500) return;
+    state.lastVoiceAt = now;
+    playChime();
+    const text = message.mentions_me
+      ? `@你，${author} 在聊天室提到了你`
+      : `新消息，来自 ${author}`;
+    speakNotice(text);
+  }
+
+  // ---------- 语音输入（浏览器录音 → 服务端离线识别） ----------
+
+  function updateVoiceButton() {
+    const button = $("voice-button");
+    if (!button) return;
+    button.classList.toggle("recording", state.recording);
+    const label = state.recording ? "点击停止并识别" : "语音输入";
+    button.title = label;
+    button.setAttribute("aria-label", label);
+  }
+
+  function setupVoiceInput() {
+    const button = $("voice-button");
+    if (!button) return;
+    const supported = Boolean(
+      state.sttAvailable && navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder
+    );
+    button.classList.toggle("hidden", !supported);
+    if (!supported) return;
+    button.addEventListener("click", () => {
+      if (state.recording) {
+        stopVoiceRecording();
+      } else {
+        startVoiceRecording();
+      }
+    });
+  }
+
+  function cleanupVoice() {
+    if (state.recordingTimer) {
+      clearTimeout(state.recordingTimer);
+      state.recordingTimer = null;
+    }
+    if (state.mediaStream) {
+      state.mediaStream.getTracks().forEach((track) => track.stop());
+      state.mediaStream = null;
+    }
+    state.mediaRecorder = null;
+    state.audioChunks = [];
+    state.recording = false;
+    updateVoiceButton();
+  }
+
+  async function startVoiceRecording() {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      state.mediaStream = stream;
+      state.audioChunks = [];
+      const recorder = new MediaRecorder(stream);
+      state.mediaRecorder = recorder;
+      recorder.addEventListener("dataavailable", (event) => {
+        if (event.data && event.data.size) state.audioChunks.push(event.data);
+      });
+      recorder.addEventListener("stop", onVoiceRecordingStop);
+      recorder.start();
+      state.recording = true;
+      updateVoiceButton();
+      state.recordingTimer = setTimeout(() => stopVoiceRecording(), 60000);
+    } catch (error) {
+      cleanupVoice();
+      showToast(`无法使用麦克风：${error && error.message ? error.message : error}`);
+    }
+  }
+
+  function stopVoiceRecording() {
+    if (!state.recording) return;
+    state.recording = false;
+    updateVoiceButton();
+    if (state.recordingTimer) {
+      clearTimeout(state.recordingTimer);
+      state.recordingTimer = null;
+    }
+    try {
+      if (state.mediaRecorder && state.mediaRecorder.state !== "inactive") state.mediaRecorder.stop();
+    } catch (_) {
+      cleanupVoice();
+    }
+  }
+
+  async function encodeWav16k(blob) {
+    const arrayBuffer = await blob.arrayBuffer();
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    const ctx = new Ctx();
+    let audioBuffer;
+    try {
+      audioBuffer = await ctx.decodeAudioData(arrayBuffer);
+    } finally {
+      try {
+        await ctx.close();
+      } catch (_) {
+        // 忽略关闭失败
+      }
+    }
+    const targetRate = 16000;
+    const sourceRate = audioBuffer.sampleRate;
+    const frameCount = Math.max(1, Math.round(audioBuffer.duration * targetRate));
+    const samples = new Float32Array(frameCount);
+    const channels = audioBuffer.numberOfChannels;
+    for (let c = 0; c < channels; c += 1) {
+      const data = audioBuffer.getChannelData(c);
+      for (let i = 0; i < frameCount; i += 1) {
+        const pos = (i * sourceRate) / targetRate;
+        const idx = Math.floor(pos);
+        const frac = pos - idx;
+        const a = data[idx] || 0;
+        const b = idx + 1 < data.length ? data[idx + 1] : a;
+        samples[i] += (a + (b - a) * frac) / channels;
+      }
+    }
+    const buffer = new ArrayBuffer(44 + frameCount * 2);
+    const view = new DataView(buffer);
+    const writeAscii = (offset, text) => {
+      for (let i = 0; i < text.length; i += 1) view.setUint8(offset + i, text.charCodeAt(i));
+    };
+    writeAscii(0, "RIFF");
+    view.setUint32(4, 36 + frameCount * 2, true);
+    writeAscii(8, "WAVE");
+    writeAscii(12, "fmt ");
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, targetRate, true);
+    view.setUint32(28, targetRate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    writeAscii(36, "data");
+    view.setUint32(40, frameCount * 2, true);
+    let offset = 44;
+    for (let i = 0; i < frameCount; i += 1) {
+      const sample = Math.max(-1, Math.min(1, samples[i]));
+      view.setInt16(offset, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
+      offset += 2;
+    }
+    return new Blob([buffer], { type: "audio/wav" });
+  }
+
+  function insertRecognizedText(text) {
+    const input = $("message-input");
+    const start = input.selectionStart ?? input.value.length;
+    const end = input.selectionEnd ?? input.value.length;
+    const before = input.value.slice(0, start);
+    const after = input.value.slice(end);
+    const separator = before && !/\s$/.test(before) ? " " : "";
+    input.value = before + separator + text + after;
+    const caret = (before + separator + text).length;
+    input.focus();
+    input.setSelectionRange(caret, caret);
+    closeMentionMenu();
+    resizeInput();
+    updateCharCount();
+  }
+
+  async function onVoiceRecordingStop() {
+    const chunks = state.audioChunks.slice();
+    cleanupVoice();
+    if (!chunks.length) {
+      showToast("没有录到声音");
+      return;
+    }
+    const button = $("voice-button");
+    button.disabled = true;
+    button.classList.add("busy");
+    try {
+      const blob = new Blob(chunks, { type: chunks[0].type || "audio/webm" });
+      const wav = await encodeWav16k(blob);
+      const response = await fetch("/api/stt", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "audio/wav", "X-Chat-CSRF": "1" },
+        body: wav,
+      });
+      let data = {};
+      try {
+        data = await response.json();
+      } catch (_) {
+        data = {};
+      }
+      if (response.status === 401) {
+        showLogin();
+        return;
+      }
+      if (!response.ok) {
+        showToast(data.error || `语音识别失败（${response.status}）`);
+        return;
+      }
+      const text = String(data.text || "").trim();
+      if (!text) {
+        showToast("没有识别到语音内容");
+        return;
+      }
+      insertRecognizedText(text);
+    } catch (error) {
+      showToast(`语音识别失败：${error && error.message ? error.message : error}`);
+    } finally {
+      button.disabled = false;
+      button.classList.remove("busy");
+    }
+  }
+
   // ---------- 发送消息 ----------
 
   function resizeInput() {
@@ -797,7 +1170,7 @@
     try {
       const data = await api("/api/messages", {
         method: "POST",
-        body: JSON.stringify({ text, client_id: randomId() }),
+        body: JSON.stringify({ text, client_id: randomId(), room_id: state.roomId }),
       });
       input.value = "";
       closeMentionMenu();
@@ -865,7 +1238,56 @@
 
   $("load-more").addEventListener("click", loadOlder);
 
+  $("new-room-toggle").addEventListener("click", () => {
+    const form = $("new-room-form");
+    form.classList.toggle("hidden");
+    if (!form.classList.contains("hidden")) $("new-room-name").focus();
+  });
+
+  $("new-room-cancel").addEventListener("click", () => {
+    $("new-room-form").reset();
+    $("new-room-form").classList.add("hidden");
+  });
+
+  $("new-room-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const input = $("new-room-name");
+    const name = input.value.trim();
+    if (!name) return;
+    try {
+      const room = await createRoom(name);
+      if (room) {
+        input.value = "";
+        $("new-room-form").classList.add("hidden");
+        showToast(`已进入新聊天室「${room.name}」`);
+      }
+    } catch (error) {
+      if (error.status === 401) {
+        showLogin();
+      } else {
+        showToast(error.message);
+      }
+    }
+  });
+
   $("new-message-btn").addEventListener("click", scrollToBottom);
+
+  $("voice-alert-btn").addEventListener("click", () => {
+    state.voiceAlert = !state.voiceAlert;
+    try {
+      localStorage.setItem("chatroom_voice_alert", state.voiceAlert ? "1" : "0");
+    } catch (_) {
+      // 忽略存储失败
+    }
+    updateVoiceAlertButton();
+    if (state.voiceAlert) {
+      playChime();
+      showToast("已开启新消息语音提醒");
+    } else {
+      if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+      showToast("已关闭新消息语音提醒");
+    }
+  });
 
   $("messages").addEventListener("scroll", () => {
     if (isNearBottom()) $("new-message-btn").classList.add("hidden");
@@ -975,12 +1397,16 @@
     try {
       const config = await api("/api/config");
       state.allowRegistration = config.allow_registration !== false;
+      state.sttAvailable = Boolean(config.stt);
       updateRoomLabels(config.room_name);
     } catch (_) {
       state.allowRegistration = false;
+      state.sttAvailable = false;
       updateRoomLabels("大厅");
     }
     applyRegistrationConfig();
+    initVoiceAlert();
+    setupVoiceInput();
     try {
       const me = await api("/api/me");
       applyOnline(me.online, me.online_count, me.user.id);

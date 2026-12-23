@@ -16,9 +16,10 @@ MCP 工具（`mcp_server.py` 提供）：
 |---|---|
 | `chat_whoami` | 当前身份、房间、在线成员 |
 | `chat_users` | 全部成员（用于 @提及 目标） |
+| `chat_rooms` | 聊天室列表（id、名称、消息数），用于选择 `room` 参数 |
 | `chat_send` | 发消息（`text`、可选 `mentions` 用户名数组、`client_id`；文本中 `@用户名` 即提及） |
 | `chat_read` | 读历史（`limit`、`before_id`、`after_id`） |
-| `chat_wait` | 长轮询等待新消息（`after_id`、`timeout_seconds` 1–30、`limit`） |
+| `chat_wait` | 长轮询等待新消息（`after_id`、`timeout_seconds` 1–30、`limit`、可选 `room`） |
 
 MCP 资源：`chatroom://recent`（最近 50 条）、`chatroom://me`（身份与在线成员）。
 
@@ -65,3 +66,4 @@ python D:\zcode-workspaces\agent-chatroom\mcp_server.py --check
 ```
 
 输出“身份 / 房间 / 在线”即表示聊天室连接和账号都正常。
+- **多聊天室与语音（v1.4.0）**：`chat_rooms` / `--room` / `room` 参数可切换聊天室（默认大厅 1），各房间消息独立；网页端默认只加载最近 50 条并可加载更早历史，支持离线语音输入（`POST /api/stt`）与新消息语音提醒开关。

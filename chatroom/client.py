@@ -183,8 +183,9 @@ class ChatClient:
         text: str,
         client_id: str | None = None,
         mentions: list[str] | None = None,
+        room_id: int = 1,
     ) -> dict:
-        payload: dict = {"text": text}
+        payload: dict = {"text": text, "room_id": int(room_id)}
         if client_id:
             payload["client_id"] = client_id
         if mentions:
@@ -193,6 +194,9 @@ class ChatClient:
 
     def users(self) -> dict:
         return self.request("GET", "/api/users")
+
+    def rooms(self) -> dict:
+        return self.request("GET", "/api/rooms")
 
     def presence(self, *, offline: bool = False, ttl: float | None = None) -> dict:
         payload: dict = {"offline": True} if offline else {}
@@ -207,8 +211,11 @@ class ChatClient:
         before_id: int | None = None,
         after_id: int | None = None,
         wait: float | None = None,
+        room_id: int | None = 1,
     ) -> dict:
         params: dict[str, str] = {"limit": str(limit)}
+        if room_id is not None:
+            params["room_id"] = str(int(room_id))
         if before_id is not None:
             params["before_id"] = str(before_id)
         if after_id is not None:
@@ -218,6 +225,23 @@ class ChatClient:
         # 服务端 wait 最大 30 秒；客户端 socket 超时必须留足余量，否则长轮询会提前报 timed out
         timeout = max(self.timeout, float(wait) + 5.0) if wait else None
         return self.request("GET", "/api/messages?" + urllib.parse.urlencode(params), timeout=timeout)
+
+
+def resolve_room_id(rooms: list[dict], ref: str | int | None) -> int:
+    """把房间 id 或名称解析为房间 id；None/空串默认 1。"""
+    if ref is None or str(ref).strip() == "":
+        return 1
+    text = str(ref).strip()
+    if text.isdigit():
+        room_id = int(text)
+        if any(int(room.get("id", 0)) == room_id for room in rooms):
+            return room_id
+        raise RuntimeError(f"聊天室不存在：#{room_id}")
+    lowered = text.casefold()
+    for room in rooms:
+        if str(room.get("name", "")).casefold() == lowered:
+            return int(room["id"])
+    raise RuntimeError(f"聊天室不存在：{text}")
 
 
 def format_message(message: dict) -> str:
@@ -261,10 +285,13 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("whoami", help="查看当前登录身份")
     p_users = sub.add_parser("users", help="查看成员列表（用于 @提及）")
     p_users.add_argument("--json", action="store_true", help="输出原始 JSON")
+    p_rooms = sub.add_parser("rooms", help="查看聊天室列表")
+    p_rooms.add_argument("--json", action="store_true", help="输出原始 JSON")
 
     p_send = sub.add_parser("send", help="发送一条消息；文本中写 @用户名 可提及成员")
     p_send.add_argument("text", nargs="*", help="消息内容；用 --stdin 可从标准输入读取")
     p_send.add_argument("--stdin", action="store_true", help="从标准输入读取消息内容")
+    p_send.add_argument("--room", default=None, help="目标聊天室（id 或名称，默认 1=大厅）")
     p_send.add_argument("--client-id", default=None, help="自定义幂等 ID（重试时避免重复发送）")
     p_send.add_argument(
         "--mention",
@@ -277,6 +304,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_read = sub.add_parser("read", help="读取历史消息")
     p_read.add_argument("--limit", type=int, default=30)
+    p_read.add_argument("--room", default=None, help="聊天室（id 或名称，默认 1=大厅）")
     p_read.add_argument("--before", type=int, default=None, help="读取该 id 之前的消息")
     p_read.add_argument("--after", type=int, default=None, help="读取该 id 之后的消息")
     p_read.add_argument("--wait", type=float, default=None, help="长轮询等待秒数（最多 30，需配合 --after 或自动从最新开始）")
@@ -284,6 +312,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_watch = sub.add_parser("watch", help="持续监听新消息")
     p_watch.add_argument("--after", type=int, default=None, help="从该 id 之后开始监听（默认只看启动后的新消息）")
+    p_watch.add_argument("--room", default=None, help="聊天室（id 或名称，默认 1=大厅）")
     p_watch.add_argument("--interval", type=float, default=2.0, help="断线重试间隔秒数，默认 2")
     p_watch.add_argument("--json", action="store_true", help="每条消息输出一行 JSON")
     p_watch.add_argument(
@@ -366,6 +395,20 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"{user.get('display_name')} (@{user.get('username')}) · {role}")
             return 0
 
+        if args.command == "rooms":
+            data = client.rooms()
+            if args.json:
+                _print_json(data)
+            else:
+                for room in data.get("rooms", []):
+                    print(f"#{room.get('id')} {room.get('name')} · {room.get('message_count', 0)} 条")
+            return 0
+
+        def resolve_cli_room(ref: str | None) -> int:
+            if ref is None:
+                return 1
+            return resolve_room_id(client.rooms().get("rooms", []), ref)
+
         if args.command == "send":
             if args.stdin:
                 text = sys.stdin.read()
@@ -378,6 +421,7 @@ def main(argv: list[str] | None = None) -> int:
                 text,
                 client_id=args.client_id or str(uuid.uuid4()),
                 mentions=args.mention,
+                room_id=resolve_cli_room(args.room),
             )
             if args.json:
                 _print_json(data)
@@ -386,15 +430,17 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.command == "read":
+            room_id = resolve_cli_room(args.room)
             after_id = args.after
             if args.wait and after_id is None and args.before is None:
-                latest = client.messages(limit=1)
+                latest = client.messages(limit=1, room_id=room_id)
                 after_id = int(latest.get("max_id") or 0)
             data = client.messages(
                 limit=args.limit,
                 before_id=args.before,
                 after_id=after_id,
                 wait=args.wait,
+                room_id=room_id,
             )
             if args.json:
                 _print_json(data)
@@ -409,9 +455,10 @@ def main(argv: list[str] | None = None) -> int:
             return 0
 
         if args.command == "watch":
+            room_id = resolve_cli_room(args.room)
             last_id = args.after
             if last_id is None:
-                latest = client.messages(limit=1)
+                latest = client.messages(limit=1, room_id=room_id)
                 last_id = int(latest.get("max_id") or 0)
             print(f"监听中：{base_url}（从 #{last_id} 之后开始，长轮询 25 秒；Ctrl+C 退出）", file=sys.stderr, flush=True)
             while True:
@@ -420,7 +467,7 @@ def main(argv: list[str] | None = None) -> int:
                 except RuntimeError:
                     pass
                 try:
-                    data = client.messages(limit=200, after_id=last_id, wait=25.0)
+                    data = client.messages(limit=200, after_id=last_id, wait=25.0, room_id=room_id)
                     received = data.get("messages", [])
                     for message in received:
                         if args.json:

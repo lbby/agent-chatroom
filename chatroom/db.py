@@ -13,11 +13,22 @@ class DuplicateUserError(Exception):
     pass
 
 
+class DuplicateRoomError(Exception):
+    pass
+
+
 def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS rooms (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    created_by INTEGER REFERENCES users(id),
+    created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     username TEXT NOT NULL UNIQUE COLLATE NOCASE,
@@ -29,6 +40,7 @@ CREATE TABLE IF NOT EXISTS users (
 
 CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    room_id INTEGER NOT NULL DEFAULT 1 REFERENCES rooms(id),
     user_id INTEGER NOT NULL REFERENCES users(id),
     body TEXT NOT NULL,
     client_id TEXT,
@@ -74,6 +86,72 @@ class Database:
         with self._connection() as conn:
             conn.execute("PRAGMA journal_mode = WAL")
             conn.executescript(SCHEMA)
+            # 兼容旧库：messages 表缺少 room_id 时补列，已有消息归入默认房间 1
+            columns = {row["name"] for row in conn.execute("PRAGMA table_info(messages)").fetchall()}
+            if "room_id" not in columns:
+                conn.execute("ALTER TABLE messages ADD COLUMN room_id INTEGER NOT NULL DEFAULT 1")
+            conn.execute("CREATE INDEX IF NOT EXISTS idx_messages_room_id ON messages(room_id, id)")
+            if not conn.execute("SELECT 1 FROM rooms LIMIT 1").fetchone():
+                conn.execute(
+                    "INSERT INTO rooms (id, name, created_by, created_at) VALUES (1, ?, NULL, ?)",
+                    ("大厅", now_iso()),
+                )
+
+    # ---- rooms ----
+
+    def ensure_default_room(self, name: str) -> dict:
+        """确保默认房间（id=1）存在；单房间部署且配置了自定义名称时同步改名。"""
+        name = (name or "大厅").strip() or "大厅"
+        with self._connection() as conn:
+            row = conn.execute("SELECT * FROM rooms WHERE id = 1").fetchone()
+            if row:
+                count = conn.execute("SELECT COUNT(*) AS n FROM rooms").fetchone()["n"]
+                if count == 1 and row["name"] != name:
+                    conn.execute("UPDATE rooms SET name = ? WHERE id = 1", (name,))
+            else:
+                conn.execute(
+                    "INSERT INTO rooms (id, name, created_by, created_at) VALUES (1, ?, NULL, ?)",
+                    (name, now_iso()),
+                )
+        return self.get_room(1)  # type: ignore[return-value]
+
+    def get_room(self, room_id: int) -> dict | None:
+        with self._connection() as conn:
+            row = conn.execute("SELECT * FROM rooms WHERE id = ?", (int(room_id),)).fetchone()
+        return _room_row(row) if row else None
+
+    def get_room_by_name(self, name: str) -> dict | None:
+        with self._connection() as conn:
+            row = conn.execute("SELECT * FROM rooms WHERE name = ?", (name.strip(),)).fetchone()
+        return _room_row(row) if row else None
+
+    def list_rooms(self) -> list[dict]:
+        with self._connection() as conn:
+            rows = conn.execute(
+                "SELECT r.*, COUNT(m.id) AS message_count, MAX(m.id) AS last_message_id"
+                " FROM rooms r LEFT JOIN messages m ON m.room_id = r.id"
+                " GROUP BY r.id ORDER BY r.id ASC"
+            ).fetchall()
+        rooms = []
+        for row in rows:
+            room = _room_row(row)
+            room["message_count"] = int(row["message_count"] or 0)
+            room["last_message_id"] = row["last_message_id"]
+            rooms.append(room)
+        return rooms
+
+    def create_room(self, name: str, created_by: int | None = None) -> dict:
+        name = name.strip()
+        try:
+            with self._connection() as conn:
+                cur = conn.execute(
+                    "INSERT INTO rooms (name, created_by, created_at) VALUES (?, ?, ?)",
+                    (name, created_by, now_iso()),
+                )
+                room_id = int(cur.lastrowid)
+        except sqlite3.IntegrityError as exc:
+            raise DuplicateRoomError(f"聊天室已存在：{name}") from exc
+        return self.get_room(room_id)  # type: ignore[return-value]
 
     # ---- users ----
 
@@ -146,6 +224,7 @@ class Database:
         body: str,
         client_id: str | None = None,
         mention_user_ids: list[int] | None = None,
+        room_id: int = 1,
     ) -> tuple[dict, bool]:
         """返回 (message, created)；client_id 重复时返回原消息，用于重试去重。"""
         created = False
@@ -156,8 +235,8 @@ class Database:
         try:
             with self._connection() as conn:
                 cur = conn.execute(
-                    "INSERT INTO messages (user_id, body, client_id, created_at) VALUES (?, ?, ?, ?)",
-                    (user_id, body, client_id or None, now_iso()),
+                    "INSERT INTO messages (room_id, user_id, body, client_id, created_at) VALUES (?, ?, ?, ?, ?)",
+                    (int(room_id), user_id, body, client_id or None, now_iso()),
                 )
                 message_id = int(cur.lastrowid)
                 for target_id in dict.fromkeys(mention_user_ids or ()):
@@ -220,9 +299,14 @@ class Database:
             )
         return result
 
-    def max_message_id(self) -> int:
+    def max_message_id(self, room_id: int | None = None) -> int:
         with self._connection() as conn:
-            row = conn.execute("SELECT COALESCE(MAX(id), 0) AS m FROM messages").fetchone()
+            if room_id is None:
+                row = conn.execute("SELECT COALESCE(MAX(id), 0) AS m FROM messages").fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT COALESCE(MAX(id), 0) AS m FROM messages WHERE room_id = ?", (int(room_id),)
+                ).fetchone()
             return int(row["m"])
 
     def list_messages(
@@ -231,34 +315,37 @@ class Database:
         limit: int = 80,
         before_id: int | None = None,
         after_id: int | None = None,
+        room_id: int | None = None,
     ) -> tuple[list[dict], bool]:
         """按 id 升序返回；has_more 表示更早（before/默认）或更晚（after）还有。"""
         limit = max(1, min(limit, 200))
+        room_clause = " AND m.room_id = ?" if room_id is not None else ""
+        room_params: tuple = (int(room_id),) if room_id is not None else ()
         with self._connection() as conn:
             if after_id is not None:
                 rows = conn.execute(
                     "SELECT m.*, u.username, u.display_name FROM messages m"
-                    " JOIN users u ON u.id = m.user_id WHERE m.id > ?"
+                    " JOIN users u ON u.id = m.user_id WHERE m.id > ?" + room_clause +
                     " ORDER BY m.id ASC LIMIT ?",
-                    (after_id, limit + 1),
+                    (after_id, *room_params, limit + 1),
                 ).fetchall()
                 has_more = len(rows) > limit
                 rows = rows[:limit]
             elif before_id is not None:
                 rows = conn.execute(
                     "SELECT m.*, u.username, u.display_name FROM messages m"
-                    " JOIN users u ON u.id = m.user_id WHERE m.id < ?"
+                    " JOIN users u ON u.id = m.user_id WHERE m.id < ?" + room_clause +
                     " ORDER BY m.id DESC LIMIT ?",
-                    (before_id, limit + 1),
+                    (before_id, *room_params, limit + 1),
                 ).fetchall()
                 has_more = len(rows) > limit
                 rows = list(reversed(rows[:limit]))
             else:
                 rows = conn.execute(
                     "SELECT m.*, u.username, u.display_name FROM messages m"
-                    " JOIN users u ON u.id = m.user_id"
+                    " JOIN users u ON u.id = m.user_id WHERE 1 = 1" + room_clause +
                     " ORDER BY m.id DESC LIMIT ?",
-                    (limit + 1,),
+                    (*room_params, limit + 1),
                 ).fetchall()
                 has_more = len(rows) > limit
                 rows = list(reversed(rows[:limit]))
@@ -289,9 +376,20 @@ def _user_row(row: sqlite3.Row) -> dict:
     }
 
 
-def _message_row(row: sqlite3.Row) -> dict:
+def _room_row(row: sqlite3.Row) -> dict:
     return {
         "id": int(row["id"]),
+        "name": row["name"],
+        "created_by": row["created_by"],
+        "created_at": row["created_at"],
+    }
+
+
+def _message_row(row: sqlite3.Row) -> dict:
+    keys = row.keys()
+    return {
+        "id": int(row["id"]),
+        "room_id": int(row["room_id"]) if "room_id" in keys else 1,
         "text": row["body"],
         "client_id": row["client_id"],
         "created_at": row["created_at"],
