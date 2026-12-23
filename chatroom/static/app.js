@@ -23,6 +23,7 @@
     rooms: [],
     roomId: 1,
     sttAvailable: false,
+    httpsPort: 0,
     voiceAlert: false,
     lastVoiceAt: 0,
     recording: false,
@@ -958,11 +959,27 @@
     const button = $("voice-button");
     if (!button) return;
     const supported = Boolean(
-      state.sttAvailable && navigator.mediaDevices && navigator.mediaDevices.getUserMedia && window.MediaRecorder
+      window.isSecureContext !== false &&
+        state.sttAvailable &&
+        navigator.mediaDevices &&
+        navigator.mediaDevices.getUserMedia &&
+        window.MediaRecorder
     );
-    button.classList.toggle("hidden", !supported);
-    if (!supported) return;
+    // 局域网 http 页面不是安全上下文，浏览器不开放麦克风；若服务端启用了 HTTPS 端口，引导用户切到 https
+    const needsHttps = Boolean(state.sttAvailable && !supported && state.httpsPort);
+    button.classList.toggle("hidden", !supported && !needsHttps);
+    button.classList.toggle("needs-https", needsHttps);
+    if (needsHttps) {
+      button.title = "语音输入需要 HTTPS：点击切换到安全连接";
+      button.setAttribute("aria-label", button.title);
+    }
+    if (!supported && !needsHttps) return;
     button.addEventListener("click", () => {
+      if (needsHttps) {
+        const port = Number(state.httpsPort) === 443 ? "" : `:${state.httpsPort}`;
+        window.location.href = `https://${window.location.hostname}${port}${window.location.pathname}`;
+        return;
+      }
       if (state.recording) {
         stopVoiceRecording();
       } else {
@@ -1398,10 +1415,12 @@
       const config = await api("/api/config");
       state.allowRegistration = config.allow_registration !== false;
       state.sttAvailable = Boolean(config.stt);
+      state.httpsPort = Number(config.https_port) || 0;
       updateRoomLabels(config.room_name);
     } catch (_) {
       state.allowRegistration = false;
       state.sttAvailable = false;
+      state.httpsPort = 0;
       updateRoomLabels("大厅");
     }
     applyRegistrationConfig();

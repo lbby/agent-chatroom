@@ -405,6 +405,60 @@ class ChatroomTestCase(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("Max-Age=0", headers["set-cookie"])
 
+    # ---- HTTPS 与语音输入安全上下文 ----
+
+    def test_config_reports_https_port(self) -> None:
+        status, config, _ = self.request_json("GET", "/api/config")
+        self.assertEqual(status, 200)
+        self.assertEqual(config["https_port"], 0)
+
+    def test_tls_self_signed_cert_generation(self) -> None:
+        import shutil
+
+        from chatroom.tls import ensure_self_signed_cert
+
+        if not shutil.which("openssl") and not Path("/usr/bin/openssl").exists():
+            self.skipTest("openssl 不可用")
+        cert, key = ensure_self_signed_cert(
+            self.data_dir / "tls" / "cert.pem",
+            self.data_dir / "tls" / "key.pem",
+            san="DNS:localhost,IP:127.0.0.1",
+        )
+        self.assertTrue(cert.is_file() and key.is_file())
+        # 已存在时直接复用，不重新生成
+        self.assertEqual(ensure_self_signed_cert(cert, key, san="DNS:localhost"), (cert, key))
+
+    def test_https_redirect_for_index_but_not_api(self) -> None:
+        config = dataclasses.replace(self.make_config(), https_port=9443)
+        with contextlib.redirect_stdout(io.StringIO()):
+            server, _state = build_server(config)
+        server.quiet = True
+        thread = threading.Thread(
+            target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
+        )
+        thread.start()
+        try:
+            conn = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=5)
+            conn.request("GET", "/?x=1")
+            response = conn.getresponse()
+            response.read()
+            self.assertEqual(response.status, 302)
+            self.assertEqual(response.getheader("Location"), "https://127.0.0.1:9443/?x=1")
+            conn.close()
+
+            conn = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=5)
+            conn.request("GET", "/api/health")
+            response = conn.getresponse()
+            data = json.loads(response.read())
+            conn.close()
+            self.assertEqual(response.status, 200)
+            self.assertTrue(data["ok"])
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=3)
+            time.sleep(0.05)
+
     # ---- 账号与权限 ----
 
     def test_self_registration(self) -> None:

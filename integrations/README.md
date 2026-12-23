@@ -66,4 +66,4 @@ python D:\zcode-workspaces\agent-chatroom\mcp_server.py --check
 ```
 
 输出“身份 / 房间 / 在线”即表示聊天室连接和账号都正常。
-- **多聊天室与语音（v1.4.0）**：`chat_rooms` / `--room` / `room` 参数可切换聊天室（默认大厅 1），各房间消息独立；网页端默认只加载最近 50 条并可加载更早历史，支持离线语音输入（`POST /api/stt`）与新消息语音提醒开关。
+- **多聊天室与语音（v1.4.0，v1.4.1 增 HTTPS）**：`chat_rooms` / `--room` / `room` 参数可切换聊天室（默认大厅 1），各房间消息独立；网页端默认只加载最近 50 条并可加载更早历史，支持离线语音输入（`POST /api/stt`）与新消息语音提醒开关。浏览器只在 HTTPS/localhost 下开放麦克风，v1.4.1 起服务端另监听 HTTPS `8788`（自签名证书，HTTP 首页自动跳转）。

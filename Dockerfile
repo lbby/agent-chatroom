@@ -24,7 +24,7 @@ RUN useradd --create-home --uid 10001 appuser \
 USER appuser
 
 VOLUME ["/data"]
-EXPOSE 8787
+EXPOSE 8787 8788
 
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
     CMD python -c "import http.client; c=http.client.HTTPConnection('127.0.0.1', 8787, timeout=2); c.request('GET', '/api/health'); r=c.getresponse(); raise SystemExit(0 if r.status == 200 else 1)"

@@ -4,14 +4,17 @@ services:
       context: .
       args:
         PYTHON_IMAGE: "${PYTHON_IMAGE:-python:3.13-slim}"
-    image: agent-chatroom:1.4.0
+    image: agent-chatroom:1.4.1
     container_name: agent-chatroom
     restart: unless-stopped
     ports:
       - "${CHAT_PORT_HOST:-8787}:8787"
+      - "${CHAT_HTTPS_PORT_HOST:-8788}:8788"
     environment:
       CHAT_HOST: 0.0.0.0
       CHAT_PORT: 8787
+      CHAT_HTTPS_PORT: 8788
+      CHAT_TLS_SAN: "${CHAT_TLS_SAN:-DNS:localhost,IP:127.0.0.1,IP:192.168.31.110}"
       CHAT_DATA_DIR: /data
       CHAT_ROOM_NAME: "${CHAT_ROOM_NAME:-大厅}"
       CHAT_SECRET: "${CHAT_SECRET:-}"

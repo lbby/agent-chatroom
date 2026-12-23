@@ -5,6 +5,7 @@ import argparse
 import json
 import re
 import secrets
+import ssl
 import sys
 import threading
 import time
@@ -20,6 +21,7 @@ from .config import Config
 from .db import Database, DuplicateRoomError, DuplicateUserError, annotate_mentions_me
 from .mentions import resolve_mentions
 from .stt import SpeechRecognizer, SttUnavailable
+from .tls import TlsUnavailable, ensure_self_signed_cert
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 COOKIE_NAME = "chat_session"
@@ -246,6 +248,24 @@ class ChatHandler(BaseHTTPRequestHandler):
         if self.command != "HEAD":
             self.wfile.write(body)
 
+    def _redirect_to_https(self, path: str) -> None:
+        host_header = (self.headers.get("Host") or "").strip()
+        hostname = ""
+        if host_header:
+            try:
+                hostname = urlsplit("//" + host_header).hostname or ""
+            except ValueError:
+                hostname = ""
+        if not hostname:
+            hostname = str(self.server.server_address[0])
+        if ":" in hostname and not hostname.startswith("["):
+            hostname = f"[{hostname}]"
+        location = f"https://{hostname}:{self.state.config.https_port}{path}"
+        raw_query = self.path.split("?", 1)[1] if "?" in self.path else ""
+        if raw_query:
+            location += "?" + raw_query
+        self._send_bytes(HTTPStatus.FOUND, b"", "text/html; charset=utf-8", {"Location": location})
+
     def _send_json(self, status: int, payload: dict, extra_headers: dict[str, str] | None = None) -> None:
         body = json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         headers = {"Cache-Control": "no-store"}
@@ -348,6 +368,14 @@ class ChatHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: N802
         path, query = self._parse_url()
+        if (
+            path in ("/", "/index.html")
+            and self.state.config.https_port
+            and self.state.config.https_redirect
+            and not isinstance(self.connection, ssl.SSLSocket)
+        ):
+            self._redirect_to_https(path)
+            return
         if path == "/api/health":
             self._send_json(200, {"ok": True, "version": __version__, "room_name": self.state.config.room_name})
             return
@@ -359,6 +387,7 @@ class ChatHandler(BaseHTTPRequestHandler):
                     "version": __version__,
                     "allow_registration": self.state.config.allow_registration,
                     "stt": self.state.stt.available,
+                    "https_port": self.state.config.https_port,
                 },
             )
             return
@@ -875,6 +904,21 @@ def build_server(config: Config) -> tuple[ChatHTTPServer, ChatState]:
     return server, state
 
 
+def build_https_server(config: Config, state: ChatState) -> ChatHTTPServer:
+    """在 CHAT_HTTPS_PORT 上提供 HTTPS（自签名证书），让浏览器进入安全上下文以启用麦克风。"""
+    cert, key = ensure_self_signed_cert(
+        Path(config.tls_cert),
+        Path(config.tls_key),
+        san=config.tls_san,
+    )
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.load_cert_chain(certfile=str(cert), keyfile=str(key))
+    server = ChatHTTPServer((config.host, config.https_port), state)
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    return server
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="agent-chatroom 聊天室服务")
     parser.add_argument("--host", default=None, help="监听地址（默认取 CHAT_HOST，否则 127.0.0.1）")
@@ -891,15 +935,36 @@ def main(argv: list[str] | None = None) -> int:
     host, port = server.server_address[:2]
     print(f"agent-chatroom 已启动：http://{host}:{port}", flush=True)
     print(f"数据文件：{config.db_path}", flush=True)
+    https_server: ChatHTTPServer | None = None
+    if config.https_port:
+        try:
+            https_server = build_https_server(config, state)
+            https_server.quiet = True
+            print(
+                f"HTTPS 已启用：https://{host}:{config.https_port}（自签名证书 {config.tls_cert}）",
+                flush=True,
+            )
+        except (TlsUnavailable, OSError, ssl.SSLError) as exc:
+            print(f"[警告] HTTPS 启动失败，语音输入将不可用（需 HTTPS 安全上下文）：{exc}", flush=True)
+            https_server = None
     if state.generated_admin_password is None and state.db.count_users() == 1:
         admin = state.db.list_users()[0]
         print(f"当前账号：{admin['username']}（{admin['role']}）", flush=True)
+    if https_server is not None:
+        threading.Thread(
+            target=https_server.serve_forever,
+            kwargs={"poll_interval": 0.3},
+            daemon=True,
+            name="chatroom-https",
+        ).start()
     try:
         server.serve_forever(poll_interval=0.3)
     except KeyboardInterrupt:
         print("\n正在停止…", flush=True)
     finally:
         server.server_close()
+        if https_server is not None:
+            https_server.server_close()
     return 0
 
 

@@ -20,6 +20,11 @@ class Config:
     admin_password: str
     seed_users: str
     allow_registration: bool = True
+    https_port: int = 0
+    tls_cert: str = ""
+    tls_key: str = ""
+    tls_san: str = "DNS:localhost,IP:127.0.0.1"
+    https_redirect: bool = True
 
     @classmethod
     def from_env(
@@ -44,6 +49,13 @@ class Config:
             admin_password=os.environ.get("CHAT_ADMIN_PASSWORD", ""),
             seed_users=os.environ.get("CHAT_SEED_USERS", ""),
             allow_registration=os.environ.get("CHAT_ALLOW_REGISTRATION", "1").strip().lower()
+            not in ("0", "false", "no", "off"),
+            https_port=int(os.environ.get("CHAT_HTTPS_PORT", "0") or "0"),
+            tls_cert=os.environ.get("CHAT_TLS_CERT", "").strip() or str(resolved_data / "tls" / "cert.pem"),
+            tls_key=os.environ.get("CHAT_TLS_KEY", "").strip() or str(resolved_data / "tls" / "key.pem"),
+            tls_san=os.environ.get("CHAT_TLS_SAN", "DNS:localhost,IP:127.0.0.1").strip()
+            or "DNS:localhost,IP:127.0.0.1",
+            https_redirect=os.environ.get("CHAT_HTTPS_REDIRECT", "1").strip().lower()
             not in ("0", "false", "no", "off"),
         )
 
