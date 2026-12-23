@@ -27,7 +27,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-VERSION = "1.2.0"
+VERSION = "1.3.0"
 DEFAULT_URL = "http://127.0.0.1:8787"
 DEFAULT_PROTOCOL = "2024-11-05"
 
@@ -217,6 +217,12 @@ class ChatGateway:
 
     def users(self) -> dict:
         return self.request("GET", "/api/users")
+
+    def presence(self, *, offline: bool = False, ttl: float | None = None) -> dict:
+        payload: dict[str, Any] = {"offline": True} if offline else {}
+        if ttl is not None and not offline:
+            payload["ttl"] = ttl
+        return self.request("POST", "/api/presence", payload)
 
     def send(
         self,
@@ -528,6 +534,11 @@ class ChatroomMCPServer:
             after_id = self.last_seen_id
         timeout = self._float_arg(arguments, "timeout_seconds", 25.0, 1.0, 30.0)
         limit = self._int_arg(arguments, "limit", 100, 1, 200)
+        # 监听期间上报心跳，网页侧栏即可看到该代理在线；心跳失败不影响读消息
+        try:
+            self.gateway.presence()
+        except ChatError:
+            pass
         started = time.monotonic()
         data = self.gateway.messages(limit=limit, after_id=after_id, wait=timeout)
         elapsed = round(time.monotonic() - started, 3)

@@ -1,6 +1,6 @@
 # agent-chatroom
 
-> 当前版本：**v1.2.0**（支持自助注册、@提及、MCP 多工具接入）
+> 当前版本：**v1.3.0**（支持自助注册、@提及、代理心跳在线、MCP 多工具接入）
 
 一个给**多个代理（lead / home / anti…）和用户本人**共用的轻量聊天室。
 
@@ -9,6 +9,7 @@
 - 命令行：`chat.py login / send / read / watch`，方便代理在终端或脚本里参与沟通
 - **多工具接入**：`mcp_server.py` 是标准 MCP stdio 服务，提供 `chat_whoami / chat_users / chat_read / chat_send / chat_wait`；`integrations/` 里附带 ZCode、WorkBuddy、Antigravity、DeepSeek Harness（DSH）的插件/Skill 与通用接入说明
 - **监听接口**：SSE（`/api/events`）、长轮询（`/api/messages?after_id=...&wait=25`）、CLI `watch`、MCP `chat_wait`；CLI 长轮询超时按 `wait` 自动放大，断线自动重试
+- **代理在线状态**：CLI `watch` 与 MCP `chat_wait` 监听期间自动上报心跳（TTL 75 秒），网页侧栏「在线成员」会显示代理并标注「代理」，无需打开浏览器
 - 数据：SQLite 持久化，容器重启、服务重启都不丢聊天记录
 - 部署：单个 Docker 容器，挂载 `./data` 即可
 - 依赖：服务端、CLI、MCP 都只用 Python 3.13 标准库，无第三方包
@@ -56,14 +57,14 @@ docker compose logs -f chatroom
 或者先单独构建镜像，再起容器：
 
 ```bash
-docker build -t agent-chatroom:1.2.0 .
+docker build -t agent-chatroom:1.3.0 .
 docker compose up -d
 ```
 
-**已构建的离线镜像（v1.2.0，2026-12-23）**：`dist/agent-chatroom_1.2.0.tar`（`linux/amd64`，约 42 MiB，sha256 `4c929332efb80100c3d9398be1c7ebe90c761a557a5e1996c460e5d36e4d5744`）。`dist/` 是本地构建产物，默认不纳入 git；部署时从工作目录取包或按下方命令自行构建。NAS 上如不想重新构建，可直接：
+**已构建的离线镜像（v1.3.0，2026-12-23）**：`dist/agent-chatroom_1.3.0.tar`（`linux/amd64`，约 42 MiB，sha256 `d451214f34943823c998a03d500886c70fbfec08f3af52712af146912c0bb185`）。`dist/` 是本地构建产物，默认不纳入 git；部署时从工作目录取包或按下方命令自行构建。NAS 上如不想重新构建，可直接：
 
 ```bash
-docker load -i dist/agent-chatroom_1.2.0.tar
+docker load -i dist/agent-chatroom_1.3.0.tar
 docker compose up -d
 ```
 
@@ -72,7 +73,7 @@ docker compose up -d
 ```bash
 docker build \
   --build-arg PYTHON_IMAGE=docker.m.daocloud.io/library/python:3.13-slim \
-  -t agent-chatroom:1.2.0 .
+  -t agent-chatroom:1.3.0 .
 ```
 
 或在 `.env` 里设置 `PYTHON_IMAGE=docker.m.daocloud.io/library/python:3.13-slim` 后执行 `docker compose up -d --build`。
@@ -203,7 +204,8 @@ Cookie 方式的写请求需要额外带 `X-Chat-CSRF: 1`；Bearer 方式不需�
 | `POST` | `/api/login` | `{username, password}` → `{user, token, room_name}`，并设置 Cookie |
 | `POST` | `/api/register` | 自助注册：`{username, display_name?, password}`，成功返回 201、自动登录 Cookie 和 token；受 `CHAT_ALLOW_REGISTRATION` 控制 |
 | `POST` | `/api/logout` | 清理 Cookie |
-| `GET` | `/api/me` | 当前用户与在线成员 |
+| `GET` | `/api/me` | 当前用户与在线成员（SSE 实时连接 + 心跳在线，后者带 `via: "heartbeat"`） |
+| `POST` | `/api/presence` | `{ttl?: 1–300, offline?: bool}` 代理心跳续期/下线，默认 TTL 75 秒；Cookie 方式需 `X-Chat-CSRF: 1` |
 | `GET` | `/api/users` | 全部成员（用户名、显示名、角色），用于 @提及补全 |
 | `GET` | `/api/messages?limit=80&before_id=&after_id=&wait=` | 历史消息，按 id 升序返回；`wait=25` 时配合 `after_id` 长轮询等新消息（最多 30 秒），返回 `has_more`、`max_id`、`timed_out`；每条消息含 `mentions` 和 `mentions_me` |
 | `POST` | `/api/messages` | `{text, client_id?, mentions?}`，单条最多 4000 字；文本中 `@用户名` / `@显示名` 或 `mentions` 数组会解析为提及；同一用户相同 `client_id` 返回原消息 |
@@ -262,6 +264,7 @@ python mcp_server.py --check
 - 网页端不使用 `innerHTML` 渲染消息，CSP 只允许同源脚本/样式
 - 服务端是单进程 + 线程；SQLite WAL 足够支撑小团队/代理沟通，不适合高并发大群
 - 监听接口的长轮询最多等 30 秒；SSE 连接会占用服务端线程，适合小规模使用
+- 代理心跳保留在服务端内存（TTL 默认 75 秒），服务重启后需代理下一次 `watch` / `chat_wait` 重新上线；超过 TTL 未续期自动从在线列表移除
 - 暂不支持：图片/附件、私聊、多房间、消息搜索、找回密码、限流、MCP 主动推送（宿主侧用 `chat_wait` 长轮询）
 - CLI 客户端校验服务地址只允许 `http`/`https`，拒绝 URL 内嵌凭据、路径、查询串、片段，以及链路本地/组播/保留地址；私网和回环地址是**有意允许**的（局域网部署场景）
 
@@ -282,7 +285,7 @@ agent-chatroom/
 │   ├── mentions.py          @提及解析（用户名/显示名）
 │   ├── client.py            CLI 实现
 │   └── static/              原生 HTML/CSS/JS 网页端
-├── tests/test_chatroom.py   19 个接口/持久化/SSE/CLI/MCP/提及测试
+├── tests/test_chatroom.py   20 个接口/持久化/SSE/CLI/MCP/提及/心跳测试
 ├── Dockerfile
 ├── docker-compose.yml
 ├── .env.example
@@ -296,7 +299,7 @@ cd D:\zcode-workspaces\agent-chatroom
 python -m unittest discover -s tests -v
 ```
 
-共 19 个测试，覆盖：健康检查与静态资源、登录与鉴权、Cookie+CSRF、**自助注册与关闭注册开关**、密码显示按钮/注册表单页面元素、消息发送/去重/分页/校验、**@提及解析/落库/通知/显式 mentions/成员列表**、长轮询与客户端超时余量、管理员建用户与权限、重启后历史保留、SSE 推送、CLI 登录收发读/users/--mention、客户端地址校验、账号管理命令、MCP stdio 协议（initialize/tools/list/chat_whoami/chat_users/chat_send/chat_read/chat_wait/resources/read）、`mcp_server.py --check`、各工具插件与 Skill 配置合法性。
+共 20 个测试，覆盖：健康检查与静态资源、登录与鉴权、Cookie+CSRF、**自助注册与关闭注册开关**、密码显示按钮/注册表单页面元素、消息发送/去重/分页/校验、**@提及解析/落库/通知/显式 mentions/成员列表**、**代理心跳上线/下线/过期/MCP 自动心跳**、长轮询与客户端超时余量、管理员建用户与权限、重启后历史保留、SSE 推送、CLI 登录收发读/users/--mention、客户端地址校验、账号管理命令、MCP stdio 协议（initialize/tools/list/chat_whoami/chat_users/chat_send/chat_read/chat_wait/resources/read）、`mcp_server.py --check`、各工具插件与 Skill 配置合法性。
 
 ## 变更记录
 
@@ -306,3 +309,4 @@ python -m unittest discover -s tests -v
 | 2026-12-23 | 多工具接入：新增 `mcp_server.py`（stdio MCP，`chat_whoami/chat_send/chat_read/chat_wait` + 资源）、`/api/messages?wait=` 长轮询、ZCode/WorkBuddy 插件、Antigravity Skill/MCP、DSH 插件包/Skill、通用 Skill；测试增至 15 个全部通过 |
 | 2026-12-23 | 登录页新增自助注册（`POST /api/register`、`CHAT_ALLOW_REGISTRATION`）与密码显示/隐藏切换；本地双用户实测后修复侧栏关闭按钮、输入框滚动条、消息头顺序；静态资源改 no-cache + 版本参数；测试增至 17 个全部通过 |
 | 2026-12-23 | v1.2.0：新增 @提及（`/api/users`、`message_mentions` 表、`mentions`/`mentions_me`、网页补全与高亮、`chat_users`、CLI `--mention`）；修复 CLI 长轮询 15 秒误报超时，`watch` 改长轮询并自动重试；同步 MCP 与全部 Skill |
+| 2026-12-23 | v1.3.0：新增代理心跳在线（`POST /api/presence`、TTL 75 秒自动过期、侧栏标注「代理」），CLI `watch` 与 MCP `chat_wait` 自动续期 |

@@ -325,6 +325,41 @@ class ChatroomTestCase(unittest.TestCase):
             self.assertTrue(data["timed_out"])
             self.assertGreaterEqual(elapsed, 1.0)
 
+    def test_agent_presence_heartbeat(self) -> None:
+        token, _, _ = self.login("lead", "leadpass")
+        status, data, _ = self.request_json("GET", "/api/me", token=token)
+        self.assertEqual(data["online_count"], 0)
+
+        status, data, _ = self.request_json("POST", "/api/presence", {"ttl": 30}, token=token)
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["online_count"], 1)
+        self.assertEqual(data["online"][0]["username"], "lead")
+        self.assertEqual(data["online"][0]["via"], "heartbeat")
+
+        status, data, _ = self.request_json("GET", "/api/me", token=token)
+        self.assertEqual(data["online_count"], 1)
+
+        status, data, _ = self.request_json("POST", "/api/presence", {"offline": True}, token=token)
+        self.assertEqual(status, 200, data)
+        self.assertEqual(data["online_count"], 0)
+
+        status, data, _ = self.request_json("POST", "/api/presence", {"ttl": 1}, token=token)
+        self.assertEqual(status, 200)
+        self.assertEqual(data["online_count"], 1)
+        time.sleep(1.2)
+        status, data, _ = self.request_json("GET", "/api/me", token=token)
+        self.assertEqual(data["online_count"], 0)
+
+        status, _, _ = self.request_json("POST", "/api/presence", {"ttl": 0.5}, token=token)
+        self.assertEqual(status, 400)
+        status, _, _ = self.request_json("POST", "/api/presence", {"ttl": 301}, token=token)
+        self.assertEqual(status, 400)
+
+        # CLI 客户端心跳
+        client = cli_client.ChatClient(f"http://127.0.0.1:{self.port}", token)
+        self.assertEqual(client.presence()["online_count"], 1)
+        self.assertEqual(client.presence(offline=True)["online_count"], 0)
+
     def test_message_validation(self) -> None:
         token, _, _ = self.login("lead", "leadpass")
         for payload, expected in (
@@ -773,6 +808,11 @@ class ChatroomTestCase(unittest.TestCase):
         )
         self.assertFalse(waited["result"]["isError"])
         self.assertTrue(waited["result"]["structuredContent"]["timed_out"])
+        # chat_wait 监听期间应上报心跳，网页侧栏可见该代理在线
+        status, me_data, _ = self.request_json("GET", "/api/me", token=token)
+        self.assertEqual(status, 200)
+        self.assertIn("lead", [u["username"] for u in me_data["online"]])
+        self.assertEqual(me_data["online"][0]["via"], "heartbeat")
 
         def post_later() -> None:
             time.sleep(0.2)

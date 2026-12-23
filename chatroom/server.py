@@ -62,6 +62,7 @@ class ChatState:
         self.cond = threading.Condition()
         self.version = 0
         self.presence: dict[int, int] = {}
+        self.heartbeats: dict[int, float] = {}
         self.generated_admin_password: str | None = None
         self._bootstrap()
 
@@ -131,14 +132,53 @@ class ChatState:
             self.version += 1
             self.cond.notify_all()
 
+    def heartbeat(self, user_id: int, ttl: float = 75.0) -> bool:
+        """记录代理心跳，返回在线状态是否发生变化。"""
+        now = time.monotonic()
+        with self.cond:
+            self._prune_heartbeats_locked(now)
+            was_online = user_id in self.presence or user_id in self.heartbeats
+            self.heartbeats[user_id] = now + ttl
+            changed = not was_online
+            if changed:
+                self.version += 1
+                self.cond.notify_all()
+        return changed
+
+    def heartbeat_remove(self, user_id: int) -> None:
+        with self.cond:
+            if self.heartbeats.pop(user_id, None) is not None and user_id not in self.presence:
+                self.version += 1
+                self.cond.notify_all()
+
+    def prune_heartbeats(self) -> bool:
+        with self.cond:
+            return self._prune_heartbeats_locked(time.monotonic())
+
+    def _prune_heartbeats_locked(self, now: float) -> bool:
+        expired = [uid for uid, until in self.heartbeats.items() if until <= now]
+        for uid in expired:
+            self.heartbeats.pop(uid, None)
+        return any(uid not in self.presence for uid in expired)
+
     def online_users(self) -> list[dict]:
         with self.cond:
-            ids = sorted(self.presence)
+            self._prune_heartbeats_locked(time.monotonic())
+            sse_ids = set(self.presence)
+            hb_ids = set(self.heartbeats)
+            ids = sorted(sse_ids | hb_ids)
         users = []
         for user_id in ids:
             user = self.db.get_user(user_id)
             if user:
-                users.append({"id": user["id"], "username": user["username"], "display_name": user["display_name"]})
+                users.append(
+                    {
+                        "id": user["id"],
+                        "username": user["username"],
+                        "display_name": user["display_name"],
+                        "via": "sse" if user_id in sse_ids else "heartbeat",
+                    }
+                )
         return users
 
     def presence_payload(self, viewer_id: int | None = None) -> dict:
@@ -154,6 +194,13 @@ class ChatHTTPServer(ThreadingHTTPServer):
         self.state = state
         self.stop_event = threading.Event()
         super().__init__(address, ChatHandler)
+        self._sweeper = threading.Thread(target=self._sweep_heartbeats, daemon=True)
+        self._sweeper.start()
+
+    def _sweep_heartbeats(self) -> None:
+        while not self.stop_event.wait(2.0):
+            if self.state.prune_heartbeats():
+                self.state.notify()
 
     def server_close(self) -> None:
         self.stop_event.set()
@@ -377,6 +424,9 @@ class ChatHandler(BaseHTTPRequestHandler):
                 {"Set-Cookie": f"{COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0"},
             )
             return
+        if path == "/api/presence":
+            self._handle_presence()
+            return
         if path == "/api/messages":
             self._handle_create_message()
             return
@@ -502,6 +552,32 @@ class ChatHandler(BaseHTTPRequestHandler):
             self._error(HTTPStatus.CONFLICT, str(exc))
             return
         self._send_json(201, {"user": user})
+
+    # ---- 代理心跳在线 ----
+
+    def _handle_presence(self) -> None:
+        auth = self._require_auth()
+        if not auth:
+            return
+        user, via_bearer = auth
+        if not self._require_csrf(via_bearer):
+            return
+        data = self._read_json()
+        if data is None:
+            return
+        if data.get("offline"):
+            self.state.heartbeat_remove(user["id"])
+        else:
+            try:
+                ttl = float(data.get("ttl", 75.0))
+            except (TypeError, ValueError):
+                self._error(HTTPStatus.BAD_REQUEST, "ttl 必须是数字")
+                return
+            if not (1.0 <= ttl <= 300.0):
+                self._error(HTTPStatus.BAD_REQUEST, "ttl 必须在 1–300 秒之间")
+                return
+            self.state.heartbeat(user["id"], ttl)
+        self._send_json(200, self.state.presence_payload(user["id"]))
 
     # ---- 消息 ----
 

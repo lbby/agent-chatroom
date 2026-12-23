@@ -472,6 +472,15 @@ button {
   margin-left: 4px;
 }
 
+.online-name .agent-tag {
+  color: var(--accent);
+  background: var(--accent-soft);
+  border-radius: 4px;
+  font-size: 10px;
+  padding: 1px 5px;
+  margin-left: 5px;
+}
+
 .online-dot {
   width: 7px;
   height: 7px;

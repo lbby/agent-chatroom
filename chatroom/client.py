@@ -194,6 +194,12 @@ class ChatClient:
     def users(self) -> dict:
         return self.request("GET", "/api/users")
 
+    def presence(self, *, offline: bool = False, ttl: float | None = None) -> dict:
+        payload: dict = {"offline": True} if offline else {}
+        if ttl is not None and not offline:
+            payload["ttl"] = ttl
+        return self.request("POST", "/api/presence", payload)
+
     def messages(
         self,
         *,
@@ -405,6 +411,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"监听中：{base_url}（从 #{last_id} 之后开始，长轮询 25 秒；Ctrl+C 退出）", file=sys.stderr, flush=True)
             while True:
                 try:
+                    client.presence()
+                except RuntimeError:
+                    pass
+                try:
                     data = client.messages(limit=200, after_id=last_id, wait=25.0)
                     for message in data.get("messages", []):
                         if args.json:
@@ -413,6 +423,10 @@ def main(argv: list[str] | None = None) -> int:
                             print(format_message(message), flush=True)
                         last_id = max(last_id, int(message["id"]))
                 except KeyboardInterrupt:
+                    try:
+                        client.presence(offline=True)
+                    except RuntimeError:
+                        pass
                     return 0
                 except RuntimeError as exc:
                     print(f"[watch] {exc}，稍后重试…", file=sys.stderr, flush=True)

@@ -378,6 +378,12 @@
         tag.textContent = "我";
         name.appendChild(tag);
       }
+      if (user.via === "heartbeat") {
+        const tag = document.createElement("span");
+        tag.className = "agent-tag";
+        tag.textContent = "代理";
+        name.appendChild(tag);
+      }
       const dot = document.createElement("span");
       dot.className = "online-dot";
       item.append(avatar, name, dot);
