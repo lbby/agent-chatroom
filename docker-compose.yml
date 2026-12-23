@@ -1,0 +1,25 @@
+services:
+  chatroom:
+    build:
+      context: .
+      args:
+        PYTHON_IMAGE: "${PYTHON_IMAGE:-python:3.13-slim}"
+    image: agent-chatroom:1.2.0
+    container_name: agent-chatroom
+    restart: unless-stopped
+    ports:
+      - "${CHAT_PORT_HOST:-8787}:8787"
+    environment:
+      CHAT_HOST: 0.0.0.0
+      CHAT_PORT: 8787
+      CHAT_DATA_DIR: /data
+      CHAT_ROOM_NAME: "${CHAT_ROOM_NAME:-大厅}"
+      CHAT_SECRET: "${CHAT_SECRET:-}"
+      CHAT_SESSION_DAYS: "${CHAT_SESSION_DAYS:-30}"
+      CHAT_ADMIN_USER: "${CHAT_ADMIN_USER:-admin}"
+      CHAT_ADMIN_PASSWORD: "${CHAT_ADMIN_PASSWORD:-}"
+      CHAT_SEED_USERS: "${CHAT_SEED_USERS:-}"
+      CHAT_ALLOW_REGISTRATION: "${CHAT_ALLOW_REGISTRATION:-1}"
+      TZ: "${TZ:-Asia/Shanghai}"
+    volumes:
+      - "${CHAT_DATA_VOLUME:-./data}:/data"

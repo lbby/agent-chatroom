@@ -1,0 +1,10 @@
+.git
+.gitignore
+.env
+.env.example
+data
+tests
+__pycache__
+*.pyc
+.agent-chatroom.json
+README.md

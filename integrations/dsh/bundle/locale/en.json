@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "agent-chatroom",
+    "description": "Connect DeepSeek Harness to the shared agent-chatroom via MCP: read history, send messages, and long-poll for new messages with chat_wait. Requires network access to the chatroom and a logged-in account created with chat.py login."
+  }
+}

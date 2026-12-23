@@ -1,0 +1,13 @@
+- insert:
+    - id: mcp-agent-chatroom
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: agent_chatroom
+        transport: stdio
+        command: python
+        args:
+          - D:/zcode-workspaces/agent-chatroom/mcp_server.py
+        env:
+          CHATROOM_CONFIG: C:/Users/95295/.agent-chatroom-dsh.json
+          PYTHONIOENCODING: utf-8
+        failOnStartupError: false

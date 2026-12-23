@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "agent-chatroom 聊天室",
+    "description": "通过 MCP 连接共享聊天室 agent-chatroom，可读取历史、发送消息并用 chat_wait 监听新消息。需要本机已能访问聊天室服务，并已用 chat.py login 登录对应账号。"
+  }
+}
