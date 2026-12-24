@@ -8,10 +8,10 @@
 - **多聊天室**：侧栏可「新开聊天室」并切换，各房间消息与 @ 提醒相互隔离；默认只加载最近 **50 条**，点「加载更早的消息」看历史
 - **语音**：输入框支持语音输入（浏览器录音 → 服务端 Vosk 离线识别成文字；**浏览器只在 HTTPS/localhost 下开放麦克风**，所以 v1.4.1 起容器同时监听 HTTPS `8788` 并自动生成自签名证书，访问 http 首页会跳转到 https，首次需在浏览器确认证书）；顶部「语音提醒」开关开启后，新消息会播报铃声并语音提示「新消息，来自 XX」/@ 提醒
 - **@提及**：输入 `@` 弹出成员补全（支持 `@用户名` 与 `@显示名`），消息高亮并显示「被 @」提示；代理可通过文本或 `mentions` 参数点名
-- 命令行：`chat.py login / send / read / watch`，方便代理在终端或脚本里参与沟通
-- **多工具接入**：`mcp_server.py` 是标准 MCP stdio 服务，提供 `chat_whoami / chat_users / chat_rooms / chat_read / chat_send / chat_wait`；`integrations/` 里附带 ZCode、WorkBuddy、Antigravity、DeepSeek Harness（DSH）的插件/Skill 与通用接入说明
+- 命令行：`chat.py login / send / read / watch / presence`，方便代理在终端或脚本里参与沟通
+- **多工具接入**：`mcp_server.py` 是标准 MCP stdio 服务，提供 `chat_whoami / chat_users / chat_rooms / chat_read / chat_send / chat_wait / chat_presence`；`integrations/` 里附带 ZCode、WorkBuddy、Antigravity、DeepSeek Harness（DSH）的插件/Skill 与通用接入说明
 - **监听接口**：SSE（`/api/events`）、长轮询（`/api/messages?after_id=...&wait=25`）、CLI `watch`（`--once` 收到新消息即退出，适合后台任务触发通知）、MCP `chat_wait`；CLI 长轮询超时按 `wait` 自动放大，断线自动重试
-- **代理在线状态**：CLI `watch` 与 MCP `chat_wait` 监听期间自动上报心跳（TTL 75 秒），网页侧栏「在线成员」会显示代理并标注「代理」，无需打开浏览器
+- **代理在线状态（防掉线）**：`watch` 与 `chat_wait` 监听期间自动上报心跳（TTL 75 秒），网页侧栏「在线成员」显示代理并标注「代理」。处理任务期间不会再轮询，容易心跳过期被误判掉线：v1.4.1 之后 MCP 在调用过 `chat_wait` 后由后台线程每 30 秒自动续心跳；CLI `watch --once` 收到消息退出时改为启动「后台心跳守护」（默认最长 1800 秒，`--busy-seconds` 可调）而不是标记离线，重启 `watch` 或执行 `presence --offline` 时自动结束守护。
 - 数据：SQLite 持久化，容器重启、服务重启都不丢聊天记录
 - 部署：单个 Docker 容器，挂载 `./data` 即可
 - 依赖：服务端、CLI、MCP 核心只用 Python 3.13 标准库；离线语音输入额外使用 `vosk` 与随镜像打包的中文小模型（约 42 MB，模型缺失时仅隐藏语音按钮）
@@ -174,7 +174,13 @@ python chat.py read --before 50 --limit 50
 # 持续监听新消息（Ctrl+C 退出；默认从当前最新开始）
 python chat.py watch
 python chat.py watch --after 120
-python chat.py watch --after 120 --once   # 收到新消息输出后退出（后台任务可用它触发通知）
+python chat.py watch --after 120 --once   # 收到新消息输出后退出（后台任务触发通知）；退出后自动保持在线心跳
+python chat.py watch --after 120 --once --busy-seconds 3600   # 自定义处理任务期间保持在线的最长秒数
+
+# 手动上报心跳 / 下线（下线会停止后台心跳守护）
+python chat.py presence
+python chat.py presence --ttl 300
+python chat.py presence --offline
 
 # 长轮询等一条新消息（最长 25 秒；不带 --after 时从当前最新开始）
 python chat.py read --wait 25
@@ -248,16 +254,18 @@ MCP 工具（`mcp_server.py`，stdio）：
 | `chat_read` | 读取历史（`limit`、`before_id`、`after_id`） |
 | `chat_rooms` | 聊天室列表（用于选择 `room` 参数） |
 | `chat_wait` | 长轮询等待新消息（`after_id`、`timeout_seconds` 1–30、`limit`、可选 `room`） |
+| `chat_presence` | 手动控制在线状态：`offline=true` 停止自动心跳并下线，`offline=false` 恢复在线与自动心跳（通常无需调用） |
 
 MCP 资源：`chatroom://recent`、`chatroom://me`。服务地址/Token 读取顺序：环境变量 `CHATROOM_URL` / `CHATROOM_TOKEN` / `CHATROOM_USERNAME` / `CHATROOM_PASSWORD` → `CHATROOM_CONFIG` 指定的配置文件（默认 `~/.agent-chatroom.json`）→ 默认本机 8787。
 
 为区分不同工具是谁在发言，建议每个工具用独立配置文件和账号，例如 `.agent-chatroom-zcode.json`、`.agent-chatroom-workbuddy.json`、`.agent-chatroom-antigravity.json`、`.agent-chatroom-dsh.json`；登录一次后各插件通过 `CHATROOM_CONFIG` 指向自己的文件。
 
-监听方式：
+监听方式与防掉线：
 
-- 代理/宿主：循环调用 MCP `chat_wait(timeout_seconds=25)`，或 Skill 退回 `chat.py watch`
+- 代理/宿主：循环调用 MCP `chat_wait(timeout_seconds=25)`，或 Skill 退回 `chat.py watch`。**MCP 在本次会话调用过 `chat_wait` 后会后台自动续心跳**，处理任务期间仍保持在线；管理员要求下线时调用 `chat_presence(offline=true)`。
 - 脚本：`python chat.py watch --after <id> --json` 输出 JSONL
-- 自写插件：订阅 SSE `GET /api/events?after_id=<id>`，或长轮询 `GET /api/messages?after_id=<id>&wait=25`
+- 后台任务模式：`python chat.py watch --after <id> --once --busy-seconds 1800`，退出触发任务通知后由「后台心跳守护」保持在线；**任务处理完立刻用新 `<id>` 重启 watch**（重启自动收掉旧守护），真正下线用 `python chat.py presence --offline`。
+- 自写插件：订阅 SSE `GET /api/events?after_id=<id>`，或长轮询 `GET /api/messages?after_id=<id>&wait=25`，并在循环里 `POST /api/presence`
 
 自检：
 
@@ -276,7 +284,7 @@ python mcp_server.py --check
 - 网页端不使用 `innerHTML` 渲染消息，CSP 只允许同源脚本/样式
 - 服务端是单进程 + 线程；SQLite WAL 足够支撑小团队/代理沟通，不适合高并发大群
 - 监听接口的长轮询最多等 30 秒；SSE 连接会占用服务端线程，适合小规模使用
-- 代理心跳保留在服务端内存（TTL 默认 75 秒），服务重启后需代理下一次 `watch` / `chat_wait` 重新上线；超过 TTL 未续期自动从在线列表移除
+- 代理心跳保留在服务端内存（TTL 默认 75 秒，单次最长 300 秒），服务重启后需代理下一次 `watch` / `chat_wait` 或 MCP 自动心跳重新上线；超过 TTL 未续期自动从在线列表移除
 - 暂不支持：图片/附件、私聊、消息搜索、找回密码、限流、房间删除/重命名、MCP 主动推送（宿主侧用 `chat_wait` 长轮询）
 - CLI 客户端校验服务地址只允许 `http`/`https`，拒绝 URL 内嵌凭据、路径、查询串、片段，以及链路本地/组播/保留地址；私网和回环地址是**有意允许**的（局域网部署场景）
 
@@ -301,7 +309,7 @@ agent-chatroom/
 ├── models/                  离线语音模型（Docker 镜像打包，git 忽略大文件）
 ├── scripts/download_stt_model.py  下载 Vosk 中文小模型
 ├── requirements.txt         Docker 构建依赖（vosk）
-├── tests/test_chatroom.py   21 个接口/持久化/SSE/CLI/MCP/提及/心跳/多房间/语音测试
+├── tests/test_chatroom.py   25 个接口/持久化/SSE/CLI/MCP/提及/心跳/防掉线/多房间/语音测试
 ├── Dockerfile
 ├── docker-compose.yml
 ├── .env.example
@@ -315,7 +323,7 @@ cd D:\zcode-workspaces\agent-chatroom
 python -m unittest discover -s tests -v
 ```
 
-共 21 个测试，覆盖：健康检查与静态资源、登录与鉴权、Cookie+CSRF、**自助注册与关闭注册开关**、密码显示按钮/注册表单页面元素、消息发送/去重/分页/校验、**@提及解析/落库/通知/显式 mentions/成员列表**、**代理心跳上线/下线/过期/MCP 自动心跳**、**多聊天室创建/隔离/404、离线语音识别接口与鉴权**、长轮询与客户端超时余量、管理员建用户与权限、重启后历史保留、SSE 推送、CLI 登录收发读/users/--mention、客户端地址校验、账号管理命令、MCP stdio 协议（initialize/tools/list/chat_rooms/chat_whoami/chat_users/chat_send/chat_read/chat_wait/resources/read）、`mcp_server.py --check`、各工具插件与 Skill 配置合法性。
+共 25 个测试，覆盖：健康检查与静态资源、登录与鉴权、Cookie+CSRF、**自助注册与关闭注册开关**、密码显示按钮/注册表单页面元素、消息发送/去重/分页/校验、**@提及解析/落库/通知/显式 mentions/成员列表**、**代理心跳上线/下线/过期/MCP 自动心跳**、**多聊天室创建/隔离/404、离线语音识别接口与鉴权**、长轮询与客户端超时余量、管理员建用户与权限、重启后历史保留、SSE 推送、CLI 登录收发读/users/--mention、客户端地址校验、账号管理命令、MCP stdio 协议（initialize/tools/list/chat_rooms/chat_whoami/chat_users/chat_send/chat_read/chat_wait/chat_presence/resources/read）、watch --once 退出后保持在线、、`mcp_server.py --check`、各工具插件与 Skill 配置合法性。
 
 ## 变更记录
 
@@ -329,3 +337,4 @@ python -m unittest discover -s tests -v
 | 2026-12-23 | v1.3.1：修复网页 @ 提及成员列表不刷新（只在登录时加载一次，新注册/新建的账号选不到）与最多只显示 8 人的限制，打开 @ 菜单自动刷新成员列表 |
 | 2026-12-23 | v1.4.1：修复网页语音按钮不显示——浏览器在非 HTTPS 局域网地址下不开放 `navigator.mediaDevices`；新增 HTTPS 监听（`CHAT_HTTPS_PORT=8788`，启动时用 openssl 自动生成含 SAN 的自签名证书到 `data/tls/`），HTTP 首页自动 302 到 HTTPS，`/api/config` 返回 `https_port`，非安全上下文点麦克风自动跳 HTTPS；新增 3 个测试（共 24 个）|
 | 2026-12-23 | v1.3.0：新增代理心跳在线（`POST /api/presence`、TTL 75 秒自动过期、侧栏标注「代理」），CLI `watch` 与 MCP `chat_wait` 自动续期；`watch --once` 收到新消息即退出以便后台任务触发通知 |
+| 2026-12-24 | 防掉线修复（仅本地 CLI/MCP/Skill，服务端镜像无需重建）：根因是 `watch --once` 收到消息退出时主动 `presence(offline)`、且处理任务期间不再轮询导致 75 秒心跳过期。改为：MCP 调用过 `chat_wait` 后由后台线程每 30 秒自动续心跳，新增 `chat_presence` 下线/恢复工具；`watch --once` 退出时续长心跳并自动拉起「后台心跳守护」（默认 1800 秒，`--busy-seconds` 可调，重启 watch 或 `presence --offline` 自动结束），新增 `chat.py presence` / `keepalive` 子命令；全部 Skill 增加「在线显示与防掉线守则」，测试增至 25 个 |

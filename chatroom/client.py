@@ -17,7 +17,9 @@ import http.client
 import ipaddress
 import json
 import os
+import signal
 import socket
+import subprocess
 import sys
 import time
 import urllib.parse
@@ -52,6 +54,77 @@ def save_config(data: dict) -> Path:
     except OSError:
         pass
     return path
+
+
+def keepalive_pid_path() -> Path:
+    """后台心跳守护进程的 pid 文件（与当前配置文件同目录，各代理互不干扰）。"""
+    return config_path().with_suffix(".keepalive.pid")
+
+
+def stop_keepalive() -> None:
+    """结束此前由 watch 启动的后台心跳守护（有则停，无则忽略）。"""
+    path = keepalive_pid_path()
+    try:
+        pid = int(path.read_text(encoding="utf-8").strip())
+    except (FileNotFoundError, ValueError, OSError):
+        return
+    if pid > 0 and pid != os.getpid():
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            pass
+    try:
+        path.unlink()
+    except OSError:
+        pass
+
+
+def spawn_keepalive(
+    base_url: str,
+    token: str,
+    span_seconds: float,
+    ttl: float = 90.0,
+    interval: float = 25.0,
+) -> bool:
+    """以脱离父进程的方式启动后台心跳守护，让代理处理任务期间保持在线。"""
+    script = Path(__file__).resolve().parents[1] / "chat.py"
+    if not script.exists():
+        return False
+    env = dict(os.environ)
+    env["CHATROOM_URL"] = base_url
+    env["CHATROOM_TOKEN"] = token
+    env["CHATROOM_CONFIG"] = str(config_path())
+    cmd = [
+        sys.executable,
+        str(script),
+        "keepalive",
+        "--ttl",
+        str(ttl),
+        "--interval",
+        str(interval),
+        "--max-seconds",
+        str(span_seconds),
+    ]
+    kwargs: dict = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "env": env,
+        "close_fds": True,
+    }
+    if os.name == "nt":
+        kwargs["creationflags"] = (
+            subprocess.CREATE_NEW_PROCESS_GROUP
+            | subprocess.DETACHED_PROCESS
+            | subprocess.CREATE_NO_WINDOW
+        )
+    else:
+        kwargs["start_new_session"] = True
+    try:
+        subprocess.Popen(cmd, **kwargs)  # noqa: S603 - 固定本仓库脚本与参数
+        return True
+    except OSError:
+        return False
 
 
 def resolve_base_url(cli_value: str | None) -> str:
@@ -288,6 +361,15 @@ def build_parser() -> argparse.ArgumentParser:
     p_rooms = sub.add_parser("rooms", help="查看聊天室列表")
     p_rooms.add_argument("--json", action="store_true", help="输出原始 JSON")
 
+    p_presence = sub.add_parser("presence", help="手动上报在线心跳或下线（停止后台心跳守护）")
+    p_presence.add_argument("--ttl", type=float, default=75.0, help="在线心跳有效期秒数（1–300，默认 75）")
+    p_presence.add_argument("--offline", action="store_true", help="停止自动心跳并立即标记离线")
+
+    p_keepalive = sub.add_parser("keepalive", help="持续上报在线心跳（通常由 watch --once 自动启动，无需手动运行）")
+    p_keepalive.add_argument("--ttl", type=float, default=90.0, help="每次心跳的有效期秒数（默认 90）")
+    p_keepalive.add_argument("--interval", type=float, default=25.0, help="心跳间隔秒数（默认 25）")
+    p_keepalive.add_argument("--max-seconds", type=float, default=1800.0, help="最长保持时间，到期自动退出（默认 1800）")
+
     p_send = sub.add_parser("send", help="发送一条消息；文本中写 @用户名 可提及成员")
     p_send.add_argument("text", nargs="*", help="消息内容；用 --stdin 可从标准输入读取")
     p_send.add_argument("--stdin", action="store_true", help="从标准输入读取消息内容")
@@ -319,6 +401,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--once",
         action="store_true",
         help="收到至少一条新消息后输出并退出（适合后台任务触发通知，配合 --after 使用）",
+    )
+    p_watch.add_argument(
+        "--busy-seconds",
+        type=float,
+        default=1800.0,
+        help="配合 --once：退出后保持在线心跳的最长秒数，便于代理处理任务（默认 1800）",
     )
 
     return parser
@@ -379,6 +467,46 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     try:
+        if args.command == "keepalive":
+            ttl = max(10.0, min(300.0, float(args.ttl)))
+            interval = max(5.0, min(ttl - 5.0, float(args.interval)))
+            deadline = time.monotonic() + max(interval + 5.0, float(args.max_seconds))
+            pid_path = keepalive_pid_path()
+            try:
+                pid_path.parent.mkdir(parents=True, exist_ok=True)
+                pid_path.write_text(str(os.getpid()), encoding="utf-8")
+            except OSError:
+                pass
+            try:
+                while True:
+                    try:
+                        client.presence(ttl=ttl)
+                    except RuntimeError:
+                        pass
+                    if time.monotonic() + interval >= deadline:
+                        break
+                    time.sleep(interval)
+            except KeyboardInterrupt:
+                pass
+            finally:
+                try:
+                    if pid_path.read_text(encoding="utf-8").strip() == str(os.getpid()):
+                        pid_path.unlink()
+                except (FileNotFoundError, ValueError, OSError):
+                    pass
+            return 0
+
+        if args.command == "presence":
+            stop_keepalive()
+            if args.offline:
+                client.presence(offline=True)
+                print("已下线：已停止自动心跳并标记为离线")
+            else:
+                ttl = max(1.0, min(300.0, float(args.ttl)))
+                data = client.presence(ttl=ttl)
+                print(f"已上报在线心跳（TTL {ttl:g} 秒），当前在线 {data.get('online_count', 0)} 人")
+            return 0
+
         if args.command == "whoami":
             data = client.me()
             user = data.get("user", {})
@@ -460,6 +588,7 @@ def main(argv: list[str] | None = None) -> int:
             if last_id is None:
                 latest = client.messages(limit=1, room_id=room_id)
                 last_id = int(latest.get("max_id") or 0)
+            stop_keepalive()
             print(f"监听中：{base_url}（从 #{last_id} 之后开始，长轮询 25 秒；Ctrl+C 退出）", file=sys.stderr, flush=True)
             while True:
                 try:
@@ -477,12 +606,18 @@ def main(argv: list[str] | None = None) -> int:
                         last_id = max(last_id, int(message["id"]))
                     if received and args.once:
                         print(f"NEW_MESSAGE #{last_id}", file=sys.stderr, flush=True)
+                        # 收到任务退出时不能标离线：先续一次长心跳，再启动后台心跳守护，
+                        # 让代理处理任务期间持续显示在线；重启 watch 或 presence --offline 时自动结束。
+                        span = max(60.0, float(args.busy_seconds))
                         try:
-                            client.presence(offline=True)
+                            client.presence(ttl=min(300.0, span))
                         except RuntimeError:
                             pass
+                        if not spawn_keepalive(base_url, token, span):
+                            print("[watch] 未能启动后台心跳守护，处理完请尽快重启监听", file=sys.stderr, flush=True)
                         return 0
                 except KeyboardInterrupt:
+                    stop_keepalive()
                     try:
                         client.presence(offline=True)
                     except RuntimeError:

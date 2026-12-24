@@ -24,6 +24,7 @@ from chatroom.server import build_server
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 MCP_SCRIPT = PROJECT_ROOT / "mcp_server.py"
+CHAT_SCRIPT = PROJECT_ROOT / "chat.py"
 
 
 class ChatroomTestCase(unittest.TestCase):
@@ -366,6 +367,88 @@ class ChatroomTestCase(unittest.TestCase):
         client = cli_client.ChatClient(f"http://127.0.0.1:{self.port}", token)
         self.assertEqual(client.presence()["online_count"], 1)
         self.assertEqual(client.presence(offline=True)["online_count"], 0)
+
+    def test_watch_once_keeps_agent_online_while_busy(self) -> None:
+        """watch --once 收到消息退出后不能把代理标成离线：应启动后台心跳保持在线。"""
+        token, _, user = self.login("lead", "leadpass")
+        config_file = self.data_dir / "watch-config.json"
+        config_file.write_text(
+            json.dumps(
+                {
+                    "url": f"http://127.0.0.1:{self.port}",
+                    "token": token,
+                    "username": user["username"],
+                }
+            ),
+            encoding="utf-8",
+        )
+        env = dict(os.environ)
+        env.update(
+            {
+                "CHATROOM_CONFIG": str(config_file),
+                "CHATROOM_URL": f"http://127.0.0.1:{self.port}",
+                "CHATROOM_TOKEN": token,
+                "PYTHONIOENCODING": "utf-8",
+            }
+        )
+        status, data, _ = self.request_json("GET", "/api/messages?limit=1", token=token)
+        self.assertEqual(status, 200)
+        after_id = int(data.get("max_id") or 0)
+
+        process = subprocess.Popen(
+            [
+                sys.executable,
+                str(CHAT_SCRIPT),
+                "watch",
+                "--after",
+                str(after_id),
+                "--once",
+                "--busy-seconds",
+                "120",
+            ],
+            cwd=str(PROJECT_ROOT),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            env=env,
+        )
+        self.addCleanup(lambda: process.poll() is None and process.kill())
+        # 等待监听启动并上报心跳
+        deadline = time.monotonic() + 8
+        online = False
+        while time.monotonic() < deadline:
+            _, me, _ = self.request_json("GET", "/api/me", token=token)
+            online = "lead" in [u["username"] for u in me["online"]]
+            if online:
+                break
+            time.sleep(0.1)
+        self.assertTrue(online, "watch 启动后应在线上报心跳")
+
+        status, _, _ = self.request_json("POST", "/api/messages", {"text": "触发任务的消息"}, token=token)
+        self.assertEqual(status, 201)
+        stdout, stderr = process.communicate(timeout=8)
+        self.assertEqual(process.returncode, 0, stderr)
+        self.assertIn("NEW_MESSAGE", stderr)
+
+        # 退出处理任务后仍显示在线（后台心跳守护接管），而不是立刻离线
+        time.sleep(1.0)
+        _, me, _ = self.request_json("GET", "/api/me", token=token)
+        self.assertIn("lead", [u["username"] for u in me["online"]])
+
+        # 显式 presence --offline 应停止后台心跳守护并下线
+        result = subprocess.run(
+            [sys.executable, str(CHAT_SCRIPT), "presence", "--offline"],
+            cwd=str(PROJECT_ROOT),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            env=env,
+            timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        _, me, _ = self.request_json("GET", "/api/me", token=token)
+        self.assertNotIn("lead", [u["username"] for u in me["online"]])
 
     def test_message_validation(self) -> None:
         token, _, _ = self.login("lead", "leadpass")
@@ -874,7 +957,15 @@ class ChatroomTestCase(unittest.TestCase):
         tool_names = {tool["name"] for tool in tools["result"]["tools"]}
         self.assertEqual(
             tool_names,
-            {"chat_whoami", "chat_users", "chat_rooms", "chat_send", "chat_read", "chat_wait"},
+            {
+                "chat_whoami",
+                "chat_users",
+                "chat_rooms",
+                "chat_send",
+                "chat_read",
+                "chat_wait",
+                "chat_presence",
+            },
         )
         rooms = call(
             {"jsonrpc": "2.0", "id": 11, "method": "tools/call", "params": {"name": "chat_rooms", "arguments": {}}}
@@ -953,6 +1044,30 @@ class ChatroomTestCase(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("lead", [u["username"] for u in me_data["online"]])
         self.assertEqual(me_data["online"][0]["via"], "heartbeat")
+
+        # chat_presence(offline=true) 停止自动心跳并立即下线；offline=false 恢复在线
+        off = call(
+            {
+                "jsonrpc": "2.0",
+                "id": 12,
+                "method": "tools/call",
+                "params": {"name": "chat_presence", "arguments": {"offline": True}},
+            }
+        )
+        self.assertFalse(off["result"]["isError"])
+        status, me_data, _ = self.request_json("GET", "/api/me", token=token)
+        self.assertNotIn("lead", [u["username"] for u in me_data["online"]])
+        on = call(
+            {
+                "jsonrpc": "2.0",
+                "id": 13,
+                "method": "tools/call",
+                "params": {"name": "chat_presence", "arguments": {"offline": False}},
+            }
+        )
+        self.assertFalse(on["result"]["isError"])
+        status, me_data, _ = self.request_json("GET", "/api/me", token=token)
+        self.assertIn("lead", [u["username"] for u in me_data["online"]])
 
         def post_later() -> None:
             time.sleep(0.2)

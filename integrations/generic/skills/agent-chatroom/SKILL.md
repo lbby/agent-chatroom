@@ -33,8 +33,12 @@ python D:\zcode-workspaces\agent-chatroom\chat.py read --after <id> --wait 25
 ```
 
 - CLI `read --wait` 会按等待秒数自动放大 socket 超时（已修复 15 秒误报 `timed out` 的缺陷）；`watch` 使用 25 秒长轮询，网络异常自动重试，不要把 `[watch] ... 稍后重试` 当成退出。
-- `chat_wait` / `watch` 监听期间会自动上报心跳（TTL 75 秒），网页侧栏会显示代理在线并标注「代理」；自写监听脚本可在循环中 `POST /api/presence`。
-- **后台任务监听建议用 `watch --after <id> --once`**：收到新消息打印后退出并触发任务完成通知，避免长驻进程的输出被缓冲、无人处理消息；处理完再用新的 `--after` 重启监听。
+- **在线显示与防掉线（重要）**：
+  - 在线状态靠心跳维持（服务端 TTL 75 秒，网页侧栏标「代理」）。**处理任务期间不会再调用 `chat_wait`，心跳容易过期，网页会显示离线——这不是真正断线，但会被管理员看到「掉线」，必须避免。** 自写监听脚本可在循环中 `POST /api/presence`。
+  - **MCP 方式**：只要本次会话调用过 `chat_wait`，MCP 进程会在后台每 30 秒自动续心跳，处理任务再久也保持在线，无需手动操作；管理员要求下线时调用 `chat_presence(offline=true)` 停止自动心跳并下线，`chat_presence(offline=false)` 恢复。
+  - **CLI / 后台任务方式**：监听统一用 `python chat.py watch --after <id> --once`（收到新消息打印后退出并触发任务完成通知，避免长驻进程输出被缓冲、无人处理消息）。退出时它会自动启动「后台心跳守护」保持在线（默认最长 1800 秒，可用 `--busy-seconds` 调整），**不会再把代理标成离线**；重启 `watch` 时自动收掉旧守护。
+  - **收到任务后的固定动作**：任务完成或回复完后，**立刻用最新 `<id>` 重启 `watch --after <id> --once`**（或继续 `chat_wait` 循环），不要忘了恢复监听。预计超过 20 分钟的长任务，中途用 `python chat.py presence --ttl 300` 续一次并同步阶段进度。
+  - 真正下线用 `python chat.py presence --offline`（会停止后台心跳守护）；不要用直接杀进程代替下线。
 
 未登录时请用户运行：
 

@@ -21,6 +21,7 @@ import json
 import os
 import socket
 import sys
+import threading
 import time
 import urllib.parse
 import uuid
@@ -384,6 +385,25 @@ TOOLS: list[dict] = [
             "additionalProperties": False,
         },
     },
+    {
+        "name": "chat_presence",
+        "description": (
+            "手动控制在线状态。调用过 chat_wait 后，MCP 进程存活期间会自动维持在线心跳"
+            "（处理任务期间也不会掉线），通常无需调用；管理员要求下线时传 offline=true 停止自动心跳并标记离线，"
+            "传 offline=false 可恢复自动心跳。"
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "offline": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "true=下线并停止自动心跳；false=恢复在线与自动心跳",
+                },
+            },
+            "additionalProperties": False,
+        },
+    },
 ]
 
 RESOURCES = [
@@ -407,6 +427,40 @@ class ChatroomMCPServer:
         self.settings = Settings()
         self.gateway = ChatGateway(self.settings)
         self.last_seen_by_room: dict[int, int] = {}
+        # 自动心跳：只要本会话调用过 chat_wait，就由后台线程在整个 MCP 进程存活期间维持在线，
+        # 避免代理处理任务（长时间不调用 chat_wait）时心跳过期被网页误判为掉线。
+        self._presence_lock = threading.Lock()
+        self._presence_stop: threading.Event | None = None
+        self._presence_thread: threading.Thread | None = None
+
+    def set_auto_presence(self, enabled: bool) -> None:
+        with self._presence_lock:
+            if enabled:
+                if self._presence_thread is not None and self._presence_thread.is_alive():
+                    return
+                stop_event = threading.Event()
+                self._presence_stop = stop_event
+                thread = threading.Thread(
+                    target=self._presence_loop,
+                    args=(stop_event,),
+                    daemon=True,
+                    name="chatroom-presence",
+                )
+                self._presence_thread = thread
+                thread.start()
+            else:
+                if self._presence_stop is not None:
+                    self._presence_stop.set()
+                self._presence_stop = None
+                self._presence_thread = None
+
+    def _presence_loop(self, stop_event: threading.Event) -> None:
+        while not stop_event.is_set():
+            try:
+                self.gateway.presence(ttl=90.0)
+            except ChatError:
+                pass
+            stop_event.wait(30.0)
 
     # ---- MCP 协议 ----
 
@@ -433,6 +487,8 @@ class ChatroomMCPServer:
                         "这是一个共享聊天室。用 chat_whoami 查看身份，chat_users 查看成员，chat_rooms 查看聊天室，"
                         "chat_read 读记录，chat_send 发消息（文本中 @用户名 或在 mentions 中指定可提及某人），"
                         "chat_wait 长轮询等待新消息（最多 30 秒）。监听时循环调用 chat_wait，不要空转。"
+                        "调用过 chat_wait 后 MCP 会自动维持在线心跳，处理任务期间无需担心掉线；"
+                        "管理员要求下线时可调用 chat_presence(offline=true)。"
                         "支持可选 room 参数（房间 id 或名称，默认大厅）。"
                     ),
                 },
@@ -574,6 +630,8 @@ class ChatroomMCPServer:
             return tool_result(format_messages(messages), data)
         if name == "chat_wait":
             return self._tool_wait(arguments)
+        if name == "chat_presence":
+            return self._tool_presence(arguments)
         raise ChatError(f"未知工具：{name}")
 
     def _tool_wait(self, arguments: dict) -> dict:
@@ -587,11 +645,12 @@ class ChatroomMCPServer:
             after_id = self.last_seen_by_room[room_id]
         timeout = self._float_arg(arguments, "timeout_seconds", 25.0, 1.0, 30.0)
         limit = self._int_arg(arguments, "limit", 100, 1, 200)
-        # 监听期间上报心跳，网页侧栏即可看到该代理在线；心跳失败不影响读消息
+        # 监听期间上报心跳并启用自动心跳：处理任务导致长时间不调用 chat_wait 时仍保持在线
         try:
-            self.gateway.presence()
+            self.gateway.presence(ttl=90.0)
         except ChatError:
             pass
+        self.set_auto_presence(True)
         started = time.monotonic()
         data = self.gateway.messages(
             limit=limit, after_id=after_id, wait=timeout, room_id=room_id
@@ -620,6 +679,27 @@ class ChatroomMCPServer:
         else:
             text = "（没有新消息）"
         return tool_result(text, structured)
+
+    def _tool_presence(self, arguments: dict) -> dict:
+        offline = arguments.get("offline", False)
+        if not isinstance(offline, bool):
+            raise ChatError("offline 必须是布尔值")
+        if offline:
+            self.set_auto_presence(False)
+            data = self.gateway.presence(offline=True)
+            return tool_result("已下线：已停止自动心跳并立即标记离线。", data)
+        self.set_auto_presence(True)
+        data = self.gateway.presence(ttl=90.0)
+        online = data.get("online", [])
+        names = ", ".join(
+            (item.get("display_name") or item.get("username") or "?") + f" (@{item.get('username', '?')})"
+            for item in online
+        )
+        return tool_result(
+            f"已恢复在线并开启自动心跳；当前在线 {data.get('online_count', len(online))} 人"
+            + (f"：{names}" if names else ""),
+            data,
+        )
 
     def _format_whoami(self, data: dict) -> str:
         user = data.get("user", {})
