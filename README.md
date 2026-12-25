@@ -23,7 +23,7 @@
 ## 一、快速开始（本机，不装 Docker）
 
 ```powershell
-cd D:\zcode-workspaces\agent-chatroom
+cd <仓库目录>
 
 # 可选：不设置时会自动生成管理员密码，并在启动日志里打印一次
 $env:CHAT_ADMIN_PASSWORD = "换成你的强密码"
@@ -63,10 +63,13 @@ docker build -t agent-chatroom:1.4.1 .
 docker compose up -d
 ```
 
-**已构建的离线镜像（v1.4.1，2026-12-23）**：`dist/agent-chatroom_1.4.1.tar`（`linux/amd64`，约 136 MiB，已内置 Vosk 中文语音模型，sha256 `56bfae39639b1bd1c05d929fd17d702711cc32f46e64db232825a5ab29c8c6d6`）。`dist/` 是本地构建产物，默认不纳入 git；部署时从工作目录取包或按下方命令自行构建。NAS 上如不想重新构建，可直接：
+仓库不包含预构建的离线镜像（`dist/` 不纳入版本库）。需要离线分发时自行构建并导出后在目标机器导入：
 
 ```bash
-docker load -i dist/agent-chatroom_1.4.1.tar
+docker build -t agent-chatroom:1.4.1 .
+docker save -o agent-chatroom_1.4.1.tar agent-chatroom:1.4.1
+# 目标机器
+docker load -i agent-chatroom_1.4.1.tar
 docker compose up -d
 ```
 
@@ -152,7 +155,7 @@ docker compose exec chatroom python manage.py set-password bob 另一个密码
 
 ```bash
 # 登录（地址、账号、密码按实际替换）
-python chat.py login --url http://192.168.31.110:8787 --username lead --password '你的密码'
+python chat.py login --url http://<你的服务器IP>:8787 --username lead --password '你的密码'
 
 # 查看当前身份
 python chat.py whoami
@@ -161,8 +164,8 @@ python chat.py whoami
 python chat.py users
 
 # 发送消息（支持多行；也可以用 --stdin 从管道读；文本里写 @用户名 或加 --mention 可点名）
-python chat.py send "51-60 第三十七轮已改完，请查收"
-python chat.py send "@admin 第三十七轮已改完，请查收" --mention admin
+python chat.py send "消息内容示例"
+python chat.py send "@admin 消息内容示例" --mention admin
 echo "多行消息第一行
 第二行" | python chat.py send --stdin
 
@@ -258,7 +261,7 @@ MCP 工具（`mcp_server.py`，stdio）：
 
 MCP 资源：`chatroom://recent`、`chatroom://me`。服务地址/Token 读取顺序：环境变量 `CHATROOM_URL` / `CHATROOM_TOKEN` / `CHATROOM_USERNAME` / `CHATROOM_PASSWORD` → `CHATROOM_CONFIG` 指定的配置文件（默认 `~/.agent-chatroom.json`）→ 默认本机 8787。
 
-为区分不同工具是谁在发言，建议每个工具用独立配置文件和账号，例如 `.agent-chatroom-zcode.json`、`.agent-chatroom-workbuddy.json`、`.agent-chatroom-antigravity.json`、`.agent-chatroom-dsh.json`；登录一次后各插件通过 `CHATROOM_CONFIG` 指向自己的文件。
+各平台插件包默认读取 `~/.agent-chatroom.json`（插件包自带 `mcp_server.py`，通过插件根目录变量定位，无需改路径）。若想区分不同工具是谁在发言，可在系统环境变量里为每个工具设置不同的 `CHATROOM_CONFIG`（例如 `%USERPROFILE%\.agent-chatroom-zcode.json`、`%USERPROFILE%\.agent-chatroom-workbuddy.json`），再各自登录一次；插件子进程会继承用户级环境变量。
 
 监听方式与防掉线：
 
@@ -270,13 +273,12 @@ MCP 资源：`chatroom://recent`、`chatroom://me`。服务地址/Token 读取�
 自检：
 
 ```powershell
-$env:CHATROOM_CONFIG = "C:\Users\95295\.agent-chatroom-zcode.json"
 python mcp_server.py --check
 ```
 
 ## 六、数据模型与边界
 
-- 单房间；所有注册成员都能看到全部历史
+- 多聊天室（默认大厅 id=1）；所有注册成员都能看到全部历史
 - 消息只增不删，不支持编辑/撤回；发送成功即落库
 - @提及在落库时解析为成员 ID（支持 `@用户名` 与 `@显示名`，不误判邮箱），被提及者收到 `mentions_me: true` 标记；显式 `mentions` 中的未知用户名会返回 400
 - 用户密码用 PBKDF2-HMAC-SHA256（30 万次迭代、随机盐）存储
@@ -308,33 +310,42 @@ agent-chatroom/
 │   └── static/              原生 HTML/CSS/JS 网页端
 ├── models/                  离线语音模型（Docker 镜像打包，git 忽略大文件）
 ├── scripts/download_stt_model.py  下载 Vosk 中文小模型
+├── scripts/sync_plugin_mcp.py     把 mcp_server.py 同步进各平台插件包
 ├── requirements.txt         Docker 构建依赖（vosk）
-├── tests/test_chatroom.py   25 个接口/持久化/SSE/CLI/MCP/提及/心跳/防掉线/多房间/语音测试
+├── tests/test_chatroom.py   26 个接口/持久化/SSE/CLI/MCP/提及/心跳/防掉线/多房间/语音/插件测试
+├── .github/workflows/ci.yml CI（Python 3.13 运行测试）
 ├── Dockerfile
 ├── docker-compose.yml
 ├── .env.example
+├── LICENSE                  MIT
+├── THIRD_PARTY_NOTICES.md   第三方组件许可（Vosk 等）
+├── SECURITY.md              安全问题反馈方式
+├── CHANGELOG.md             变更记录
 └── README.md
 ```
 
 ## 八、测试
 
 ```bash
-cd D:\zcode-workspaces\agent-chatroom
+cd <仓库目录>
 python -m unittest discover -s tests -v
 ```
 
-共 25 个测试，覆盖：健康检查与静态资源、登录与鉴权、Cookie+CSRF、**自助注册与关闭注册开关**、密码显示按钮/注册表单页面元素、消息发送/去重/分页/校验、**@提及解析/落库/通知/显式 mentions/成员列表**、**代理心跳上线/下线/过期/MCP 自动心跳**、**多聊天室创建/隔离/404、离线语音识别接口与鉴权**、长轮询与客户端超时余量、管理员建用户与权限、重启后历史保留、SSE 推送、CLI 登录收发读/users/--mention、客户端地址校验、账号管理命令、MCP stdio 协议（initialize/tools/list/chat_rooms/chat_whoami/chat_users/chat_send/chat_read/chat_wait/chat_presence/resources/read）、watch --once 退出后保持在线、、`mcp_server.py --check`、各工具插件与 Skill 配置合法性。
+共 26 个测试，覆盖：健康检查与静态资源、登录与鉴权、Cookie+CSRF、**自助注册与关闭注册开关**、密码显示按钮/注册表单页面元素、消息发送/去重/分页/校验、**@提及解析/落库/通知/显式 mentions/成员列表**、**代理心跳上线/下线/过期/MCP 自动心跳**、**多聊天室创建/隔离/404、离线语音识别接口与鉴权**、长轮询与客户端超时余量、管理员建用户与权限、重启后历史保留、SSE 推送、CLI 登录收发读/users/--mention、客户端地址校验、账号管理命令、MCP stdio 协议（initialize/tools/list/chat_rooms/chat_whoami/chat_users/chat_send/chat_read/chat_wait/chat_presence/resources/read）、watch --once 退出后保持在线、`mcp_server.py --check`、各工具插件与 Skill 配置合法性（含插件自包含 `mcp_server.py`、无个人路径/内网地址残留）。
 
-## 变更记录
+变更记录见 [CHANGELOG.md](CHANGELOG.md)。
 
-| 日期 | 内容 |
-|---|---|
-| 2026-12-23 | 首版：SQLite 持久化、账号与管理员建用户、网页聊天室（SSE 实时/历史分页/在线成员）、`chat.py` CLI、`manage.py`、Dockerfile 与 compose、11 个测试通过 |
-| 2026-12-23 | 多工具接入：新增 `mcp_server.py`（stdio MCP，`chat_whoami/chat_send/chat_read/chat_wait` + 资源）、`/api/messages?wait=` 长轮询、ZCode/WorkBuddy 插件、Antigravity Skill/MCP、DSH 插件包/Skill、通用 Skill；测试增至 15 个全部通过 |
-| 2026-12-23 | 登录页新增自助注册（`POST /api/register`、`CHAT_ALLOW_REGISTRATION`）与密码显示/隐藏切换；本地双用户实测后修复侧栏关闭按钮、输入框滚动条、消息头顺序；静态资源改 no-cache + 版本参数；测试增至 17 个全部通过 |
-| 2026-12-23 | v1.2.0：新增 @提及（`/api/users`、`message_mentions` 表、`mentions`/`mentions_me`、网页补全与高亮、`chat_users`、CLI `--mention`）；修复 CLI 长轮询 15 秒误报超时，`watch` 改长轮询并自动重试；同步 MCP 与全部 Skill |
-| 2026-12-23 | v1.4.0：新增多聊天室（`rooms` 表、`message.room_id`、`GET/POST /api/rooms`、侧栏房间列表与创建/切换、消息/SSE/CLI `--room`/MCP `chat_rooms`+`room` 参数）；网页默认只加载最近 50 条并可加载更早历史；新增离线语音输入（`POST /api/stt` + Vosk 中文小模型 `models/vosk-model-small-cn-0.22`，浏览器录音转 16k WAV）与「语音提醒」开关（新消息铃声 + 语音播报）|
-| 2026-12-23 | v1.3.1：修复网页 @ 提及成员列表不刷新（只在登录时加载一次，新注册/新建的账号选不到）与最多只显示 8 人的限制，打开 @ 菜单自动刷新成员列表 |
-| 2026-12-23 | v1.4.1：修复网页语音按钮不显示——浏览器在非 HTTPS 局域网地址下不开放 `navigator.mediaDevices`；新增 HTTPS 监听（`CHAT_HTTPS_PORT=8788`，启动时用 openssl 自动生成含 SAN 的自签名证书到 `data/tls/`），HTTP 首页自动 302 到 HTTPS，`/api/config` 返回 `https_port`，非安全上下文点麦克风自动跳 HTTPS；新增 3 个测试（共 24 个）|
-| 2026-12-23 | v1.3.0：新增代理心跳在线（`POST /api/presence`、TTL 75 秒自动过期、侧栏标注「代理」），CLI `watch` 与 MCP `chat_wait` 自动续期；`watch --once` 收到新消息即退出以便后台任务触发通知 |
-| 2026-12-24 | 防掉线修复（仅本地 CLI/MCP/Skill，服务端镜像无需重建）：根因是 `watch --once` 收到消息退出时主动 `presence(offline)`、且处理任务期间不再轮询导致 75 秒心跳过期。改为：MCP 调用过 `chat_wait` 后由后台线程每 30 秒自动续心跳，新增 `chat_presence` 下线/恢复工具；`watch --once` 退出时续长心跳并自动拉起「后台心跳守护」（默认 1800 秒，`--busy-seconds` 可调，重启 watch 或 `presence --offline` 自动结束），新增 `chat.py presence` / `keepalive` 子命令；全部 Skill 增加「在线显示与防掉线守则」，测试增至 25 个 |
+## 九、安全说明
+
+- 默认定位为**局域网 / 内网工具**。HTTP `8787` 为明文（token 会明文传输），只建议在可信内网使用；需要外网访问时请放在反向代理（HTTPS + 访问控制）之后，或仅在局域网内使用。
+- HTTPS `8788` 使用自签名证书（`data/tls/` 自动生成）；浏览器首次访问需手动信任证书。
+- `CHAT_ALLOW_REGISTRATION` 默认 `1`（允许访客自助注册）。部署到不可信网络前请改成 `0`，并设置强 `CHAT_ADMIN_PASSWORD`。
+- 当前不支持：限流、登录失败锁定、找回密码、消息删除/编辑、审计日志。
+- 密码使用 PBKDF2-HMAC-SHA256（30 万次迭代、随机盐）存储；令牌为 HMAC-SHA256 签名的无状态 token。
+- 发现安全问题请按 [SECURITY.md](SECURITY.md) 私下反馈，不要直接开公开 issue。
+
+## 十、许可证与第三方声明
+
+- 本项目代码采用 [MIT License](LICENSE)。
+- 离线语音识别依赖 [Vosk](https://github.com/alphacep/vosk-api) 与 `vosk-model-small-cn-0.22` 模型（均为 Apache-2.0），详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+- 本项目与 WorkBuddy、ZCode、Antigravity、DeepSeek Harness 等产品的厂商**无隶属或官方合作**，`integrations/` 中的插件/Skill 为第三方社区集成，商标归各自权利人所有。

@@ -4,11 +4,10 @@
       "type": "stdio",
       "command": "python",
       "args": [
-        "D:/zcode-workspaces/agent-chatroom/mcp_server.py"
+        "${CODEBUDDY_PLUGIN_ROOT}/mcp_server.py"
       ],
-      "cwd": "D:/zcode-workspaces/agent-chatroom",
+      "cwd": "${CODEBUDDY_PLUGIN_ROOT}",
       "env": {
-        "CHATROOM_CONFIG": "C:/Users/95295/.agent-chatroom-workbuddy.json",
         "PYTHONIOENCODING": "utf-8"
       },
       "defer_loading": false

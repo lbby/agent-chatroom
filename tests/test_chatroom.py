@@ -6,6 +6,7 @@ import http.client
 import io
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -1146,18 +1147,31 @@ class ChatroomTestCase(unittest.TestCase):
         zcode_mcp = json.loads((integrations / "zcode/agent-chatroom/.mcp.json").read_text(encoding="utf-8"))
         server = zcode_mcp["mcpServers"]["agent-chatroom"]
         self.assertEqual(server["command"], "python")
-        self.assertTrue(Path(server["args"][0]).exists(), server["args"][0])
+        self.assertIn("${CLAUDE_PLUGIN_ROOT}", server["args"][0])
+        self.assertTrue(server["args"][0].endswith("mcp_server.py"), server["args"][0])
 
         workbuddy_mcp = json.loads(
             (integrations / "workbuddy/agent-chatroom/.mcp.json").read_text(encoding="utf-8")
         )
         server = workbuddy_mcp["mcpServers"]["agent-chatroom"]
-        self.assertTrue(Path(server["args"][0]).exists(), server["args"][0])
+        self.assertIn("${CODEBUDDY_PLUGIN_ROOT}", server["args"][0])
+        self.assertTrue(server["args"][0].endswith("mcp_server.py"), server["args"][0])
 
         dsh_patch = (integrations / "dsh/bundle/cordis.patch.yml").read_text(encoding="utf-8")
         self.assertIn("@deepseek-ai/dsh-mcp-client", dsh_patch)
         self.assertIn("serverName: agent_chatroom", dsh_patch)
         self.assertIn("mcp_server.py", dsh_patch)
+        self.assertNotRegex(dsh_patch, r"[A-Za-z]:[\\/]")
+
+        # 各平台插件包必须自带与根目录一致的 mcp_server.py，才能独立分发
+        root_mcp = (PROJECT_ROOT / "mcp_server.py").read_bytes()
+        for bundled in (
+            integrations / "zcode/agent-chatroom/mcp_server.py",
+            integrations / "workbuddy/agent-chatroom/mcp_server.py",
+            integrations / "dsh/bundle/mcp_server.py",
+        ):
+            self.assertTrue(bundled.exists(), bundled)
+            self.assertEqual(bundled.read_bytes(), root_mcp, bundled)
 
         for skill in integrations.glob("**/SKILL.md"):
             text = skill.read_text(encoding="utf-8")
@@ -1165,6 +1179,28 @@ class ChatroomTestCase(unittest.TestCase):
             self.assertIn("chat_wait", text, skill)
             self.assertIn("chat_users", text, skill)
             self.assertIn("@", text, skill)
+
+    def test_no_private_paths_or_internal_ips(self) -> None:
+        """仓库文本文件里不应出现本机用户目录、个人工作区路径或内网 IP。"""
+        skip_dirs = {".git", ".workbuddy", "__pycache__", "dist", "models", "tests"}
+        patterns = [
+            re.compile(r"[A-Za-z]:[\\/]+Users[\\/]+\d+"),
+            re.compile(r"192\.168\.\d+\.\d+"),
+            re.compile("zcode" + "-workspaces"),
+        ]
+        suffixes = {".py", ".md", ".json", ".yml", ".yaml", ".txt", ".js", ".html", ".css", ".svg", ".example"}
+        offenders = []
+        for path in PROJECT_ROOT.rglob("*"):
+            if not path.is_file() or path.suffix.lower() not in suffixes:
+                continue
+            rel = path.relative_to(PROJECT_ROOT)
+            if skip_dirs & set(rel.parts):
+                continue
+            text = path.read_text(encoding="utf-8", errors="replace")
+            for pattern in patterns:
+                if pattern.search(text):
+                    offenders.append(f"{rel}: {pattern.pattern}")
+        self.assertEqual(offenders, [])
 
     def test_manage_add_user_and_password(self) -> None:
         with contextlib.redirect_stdout(io.StringIO()):

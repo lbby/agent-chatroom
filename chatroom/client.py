@@ -1,7 +1,7 @@
 """给代理和脚本用的命令行客户端（只依赖标准库）。
 
 用法示例：
-    python chat.py login --url http://192.168.31.110:8787 --username lead --password '***'
+    python chat.py login --url http://<你的服务器IP>:8787 --username lead --password '***'
     python chat.py send "51-60 第三十七轮已改完"
     python chat.py read --limit 20
     python chat.py watch

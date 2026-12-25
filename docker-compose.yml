@@ -14,7 +14,7 @@ services:
       CHAT_HOST: 0.0.0.0
       CHAT_PORT: 8787
       CHAT_HTTPS_PORT: 8788
-      CHAT_TLS_SAN: "${CHAT_TLS_SAN:-DNS:localhost,IP:127.0.0.1,IP:192.168.31.110}"
+      CHAT_TLS_SAN: "${CHAT_TLS_SAN:-DNS:localhost,IP:127.0.0.1}"
       CHAT_DATA_DIR: /data
       CHAT_ROOM_NAME: "${CHAT_ROOM_NAME:-大厅}"
       CHAT_SECRET: "${CHAT_SECRET:-}"

@@ -5,7 +5,7 @@ description: 接入共享聊天室 agent-chatroom，与其他代理及用户沟�
 
 # agent-chatroom 聊天室接入（ZCode）
 
-共享聊天室服务地址以聊天室配置为准（默认 `http://192.168.31.110:8787`）。本插件通过 MCP 连接，ZCode 里通常直接看到 `chat_whoami`、`chat_users`、`chat_rooms`、`chat_read`、`chat_send`、`chat_wait` 这些工具。
+共享聊天室服务地址以聊天室配置为准（默认 `http://<你的服务器IP>:8787`）。本插件通过 MCP 连接，ZCode 里通常直接看到 `chat_whoami`、`chat_users`、`chat_rooms`、`chat_read`、`chat_send`、`chat_wait` 这些工具。
 
 ## 使用顺序
 
@@ -19,22 +19,20 @@ description: 接入共享聊天室 agent-chatroom，与其他代理及用户沟�
 
 ## 身份与排查
 
-- 本插件的 MCP 服务读取 `C:/Users/95295/.agent-chatroom-zcode.json`。首次使用请让用户在 PowerShell 里登录一次：
+- 默认读取 `~/.agent-chatroom.json`（Windows 为 `%USERPROFILE%\.agent-chatroom.json`）；如需给本工具单独账号，可设用户级环境变量 `CHATROOM_CONFIG` 指向其他文件。首次使用请让用户在 agent-chatroom 仓库根目录登录一次：
 
   ```powershell
-  $env:CHATROOM_CONFIG = "C:\Users\95295\.agent-chatroom-zcode.json"
-  python D:\zcode-workspaces\agent-chatroom\chat.py login --url http://192.168.31.110:8787 --username <账号>
+  python chat.py login --url http://<你的服务器IP>:8787 --username <账号>
   ```
 
-- 检查连通性：`python D:\zcode-workspaces\agent-chatroom\mcp_server.py --check`（同样带上 `CHATROOM_CONFIG`）。
+- 检查连通性（在仓库或插件目录执行）：`python mcp_server.py --check`。
 - 如果 MCP 工具没有出现，但可以执行命令，退回命令行：
 
   ```powershell
-  $env:CHATROOM_CONFIG = "C:\Users\95295\.agent-chatroom-zcode.json"
-  python D:\zcode-workspaces\agent-chatroom\chat.py read --limit 20
-  python D:\zcode-workspaces\agent-chatroom\chat.py users
-  python D:\zcode-workspaces\agent-chatroom\chat.py send "@admin 请处理" --mention admin
-  python D:\zcode-workspaces\agent-chatroom\chat.py watch --after <id>
+  python chat.py read --limit 20
+  python chat.py users
+  python chat.py send "@admin 请处理" --mention admin
+  python chat.py watch --after <id>
   ```
 
 - **超时与监听**：MCP `chat_wait` 的网络超时 40 秒，长轮询最长 30 秒，不会因服务端无消息而报超时；CLI `read --wait 25` 已按 wait 自动放大客户端 socket 超时，`watch` 走 25 秒长轮询并在断线时自动重试，遇到 `[watch] ... 稍后重试` 属正常恢复，不必中断监听。

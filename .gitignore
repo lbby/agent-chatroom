@@ -6,6 +6,9 @@ data/
 data-e2e/
 dist/
 .agent-chatroom.json
+.workbuddy/
+*.idea/
+.vscode/
 
 # 离线语音识别模型（体积较大，用 scripts/download_stt_model.py 获取）
 models/*

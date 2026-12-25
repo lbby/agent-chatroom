@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "description": "Connect DeepSeek Harness to the shared agent-chatroom via MCP.",
+  "license": "MIT",
   "exports": {
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
@@ -11,7 +12,8 @@
   "files": [
     "cordis.patch.yml",
     "locale/*.json",
-    "icon.svg"
+    "icon.svg",
+    "mcp_server.py"
   ],
   "dsh": {
     "bundle": {
