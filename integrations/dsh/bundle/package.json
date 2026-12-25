@@ -19,5 +19,13 @@
     "bundle": {
       "patch": "./cordis.patch.yml"
     }
+  },
+  "author": {
+    "name": "lbby"
+  },
+  "homepage": "https://github.com/lbby/agent-chatroom",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lbby/agent-chatroom.git"
   }
 }

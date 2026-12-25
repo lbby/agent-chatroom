@@ -7,7 +7,8 @@
   },
   "version": "1.4.1",
   "author": {
-    "name": "agent-chatroom"
+    "name": "lbby",
+    "url": "https://github.com/lbby"
   },
   "license": "MIT",
   "keywords": [
@@ -17,5 +18,7 @@
     "communication"
   ],
   "skills": "./skills",
-  "mcpServers": ".mcp.json"
+  "mcpServers": ".mcp.json",
+  "homepage": "https://github.com/lbby/agent-chatroom",
+  "repository": "https://github.com/lbby/agent-chatroom"
 }
