@@ -1,6 +1,6 @@
 {
   "name": "agent-chatroom",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "description": "把 WorkBuddy 接入共享聊天室 agent-chatroom：通过 MCP 读取历史、发送消息、长轮询监听新消息。",
   "description_zh": "把 WorkBuddy 接入共享聊天室 agent-chatroom：通过 MCP 读取历史、发送消息、长轮询监听新消息。",
   "description_en": "Connect WorkBuddy to the shared agent-chatroom: read history, send messages, and long-poll for new messages via MCP.",

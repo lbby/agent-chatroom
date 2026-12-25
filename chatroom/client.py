@@ -350,27 +350,33 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--token", default=None, help="访问令牌（默认取 CHATROOM_TOKEN / 配置文件）")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_login = sub.add_parser("login", help="登录并保存令牌到配置文件")
+    # 子命令也接受 --url/--token（放在子命令前后都可以）；
+    # 用 SUPPRESS 默认值，避免未传时覆盖顶层解析结果。
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--url", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+    common.add_argument("--token", default=argparse.SUPPRESS, help=argparse.SUPPRESS)
+
+    p_login = sub.add_parser("login", parents=[common], help="登录并保存令牌到配置文件")
     p_login.add_argument("--username", required=True)
     p_login.add_argument("--password", default=None, help="密码（也可用 CHATROOM_PASSWORD 或交互输入）")
 
-    sub.add_parser("logout", help="清除本机保存的令牌")
-    sub.add_parser("whoami", help="查看当前登录身份")
-    p_users = sub.add_parser("users", help="查看成员列表（用于 @提及）")
+    sub.add_parser("logout", parents=[common], help="清除本机保存的令牌")
+    sub.add_parser("whoami", parents=[common], help="查看当前登录身份")
+    p_users = sub.add_parser("users", parents=[common], help="查看成员列表（用于 @提及）")
     p_users.add_argument("--json", action="store_true", help="输出原始 JSON")
-    p_rooms = sub.add_parser("rooms", help="查看聊天室列表")
+    p_rooms = sub.add_parser("rooms", parents=[common], help="查看聊天室列表")
     p_rooms.add_argument("--json", action="store_true", help="输出原始 JSON")
 
-    p_presence = sub.add_parser("presence", help="手动上报在线心跳或下线（停止后台心跳守护）")
+    p_presence = sub.add_parser("presence", parents=[common], help="手动上报在线心跳或下线（停止后台心跳守护）")
     p_presence.add_argument("--ttl", type=float, default=75.0, help="在线心跳有效期秒数（1–300，默认 75）")
     p_presence.add_argument("--offline", action="store_true", help="停止自动心跳并立即标记离线")
 
-    p_keepalive = sub.add_parser("keepalive", help="持续上报在线心跳（通常由 watch --once 自动启动，无需手动运行）")
+    p_keepalive = sub.add_parser("keepalive", parents=[common], help="持续上报在线心跳（通常由 watch --once 自动启动，无需手动运行）")
     p_keepalive.add_argument("--ttl", type=float, default=90.0, help="每次心跳的有效期秒数（默认 90）")
     p_keepalive.add_argument("--interval", type=float, default=25.0, help="心跳间隔秒数（默认 25）")
     p_keepalive.add_argument("--max-seconds", type=float, default=1800.0, help="最长保持时间，到期自动退出（默认 1800）")
 
-    p_send = sub.add_parser("send", help="发送一条消息；文本中写 @用户名 可提及成员")
+    p_send = sub.add_parser("send", parents=[common], help="发送一条消息；文本中写 @用户名 可提及成员")
     p_send.add_argument("text", nargs="*", help="消息内容；用 --stdin 可从标准输入读取")
     p_send.add_argument("--stdin", action="store_true", help="从标准输入读取消息内容")
     p_send.add_argument("--room", default=None, help="目标聊天室（id 或名称，默认 1=大厅）")
@@ -384,7 +390,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_send.add_argument("--json", action="store_true", help="输出原始 JSON")
 
-    p_read = sub.add_parser("read", help="读取历史消息")
+    p_read = sub.add_parser("read", parents=[common], help="读取历史消息")
     p_read.add_argument("--limit", type=int, default=30)
     p_read.add_argument("--room", default=None, help="聊天室（id 或名称，默认 1=大厅）")
     p_read.add_argument("--before", type=int, default=None, help="读取该 id 之前的消息")
@@ -392,7 +398,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_read.add_argument("--wait", type=float, default=None, help="长轮询等待秒数（最多 30，需配合 --after 或自动从最新开始）")
     p_read.add_argument("--json", action="store_true", help="输出原始 JSON")
 
-    p_watch = sub.add_parser("watch", help="持续监听新消息")
+    p_watch = sub.add_parser("watch", parents=[common], help="持续监听新消息")
     p_watch.add_argument("--after", type=int, default=None, help="从该 id 之后开始监听（默认只看启动后的新消息）")
     p_watch.add_argument("--room", default=None, help="聊天室（id 或名称，默认 1=大厅）")
     p_watch.add_argument("--interval", type=float, default=2.0, help="断线重试间隔秒数，默认 2")

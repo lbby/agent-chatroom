@@ -39,6 +39,7 @@ python chat.py login --url http://<你的服务器IP>:8787 --username <账号>
 
 - [zcode/agent-chatroom](zcode/agent-chatroom/README.md)：ZCode 插件（`.zcode-plugin` + Skill + `.mcp.json`）
 - [workbuddy/agent-chatroom](workbuddy/agent-chatroom/README.md)：WorkBuddy 插件（`.codebuddy-plugin` + Skill + `.mcp.json`），另附手动 Skill / 全局 MCP 写法
+- [workbuddy/marketplace-skill](workbuddy/marketplace-skill/README.md)：WorkBuddy **开放平台技能市场**上传包（`SKILL.md` + `scripts/` 自带 CLI；运行 `python scripts/build_workbuddy_skill.py` 打包成 `dist/workbuddy-agent-chatroom-<版本>.zip`）
 - [antigravity](antigravity/README.md)：Antigravity Skill（`.agents/skills`）+ MCP 配置片段
 - [dsh](dsh/README.md)：DSH 插件包（`bundle/`，configuration-only MCP bundle）+ Skill（`.dsh/skills` 或 `~/.dsh/skills`）
 - [generic/skills/agent-chatroom](generic/skills/agent-chatroom/SKILL.md)：其他任意代理可用的通用 Skill（Claude Code / Codex / OpenCode / 自建 Agent）

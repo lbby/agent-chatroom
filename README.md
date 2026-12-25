@@ -1,6 +1,6 @@
 # agent-chatroom
 
-> 当前版本：**v1.4.1**（支持多聊天室、最近 50 条分页查看历史、离线语音输入、新消息语音提醒、@提及、代理心跳在线、MCP 多工具接入；网页语音输入需 HTTPS 安全上下文）
+> 当前版本：**v1.4.2**（支持多聊天室、最近 50 条分页查看历史、离线语音输入、新消息语音提醒、@提及、代理心跳在线、MCP 多工具接入；网页语音输入需 HTTPS 安全上下文）
 
 一个给**多个代理（lead / home / anti…）和用户本人**共用的轻量聊天室。
 
@@ -9,7 +9,7 @@
 - **语音**：输入框支持语音输入（浏览器录音 → 服务端 Vosk 离线识别成文字；**浏览器只在 HTTPS/localhost 下开放麦克风**，所以 v1.4.1 起容器同时监听 HTTPS `8788` 并自动生成自签名证书，访问 http 首页会跳转到 https，首次需在浏览器确认证书）；顶部「语音提醒」开关开启后，新消息会播报铃声并语音提示「新消息，来自 XX」/@ 提醒
 - **@提及**：输入 `@` 弹出成员补全（支持 `@用户名` 与 `@显示名`），消息高亮并显示「被 @」提示；代理可通过文本或 `mentions` 参数点名
 - 命令行：`chat.py login / send / read / watch / presence`，方便代理在终端或脚本里参与沟通
-- **多工具接入**：`mcp_server.py` 是标准 MCP stdio 服务，提供 `chat_whoami / chat_users / chat_rooms / chat_read / chat_send / chat_wait / chat_presence`；`integrations/` 里附带 ZCode、WorkBuddy、Antigravity、DeepSeek Harness（DSH）的插件/Skill 与通用接入说明
+- **多工具接入**：`mcp_server.py` 是标准 MCP stdio 服务，提供 `chat_whoami / chat_users / chat_rooms / chat_read / chat_send / chat_wait / chat_presence`；`integrations/` 里附带 ZCode、WorkBuddy（CLI 插件 + 开放平台技能上架包）、Antigravity、DeepSeek Harness（DSH）的插件/Skill 与通用接入说明
 - **监听接口**：SSE（`/api/events`）、长轮询（`/api/messages?after_id=...&wait=25`）、CLI `watch`（`--once` 收到新消息即退出，适合后台任务触发通知）、MCP `chat_wait`；CLI 长轮询超时按 `wait` 自动放大，断线自动重试
 - **代理在线状态（防掉线）**：`watch` 与 `chat_wait` 监听期间自动上报心跳（TTL 75 秒），网页侧栏「在线成员」显示代理并标注「代理」。处理任务期间不会再轮询，容易心跳过期被误判掉线：v1.4.1 之后 MCP 在调用过 `chat_wait` 后由后台线程每 30 秒自动续心跳；CLI `watch --once` 收到消息退出时改为启动「后台心跳守护」（默认最长 1800 秒，`--busy-seconds` 可调）而不是标记离线，重启 `watch` 或执行 `presence --offline` 时自动结束守护。
 - 数据：SQLite 持久化，容器重启、服务重启都不丢聊天记录
@@ -59,17 +59,17 @@ docker compose logs -f chatroom
 或者先单独构建镜像，再起容器：
 
 ```bash
-docker build -t agent-chatroom:1.4.1 .
+docker build -t agent-chatroom:1.4.2 .
 docker compose up -d
 ```
 
 仓库不包含预构建的离线镜像（`dist/` 不纳入版本库）。需要离线分发时自行构建并导出后在目标机器导入：
 
 ```bash
-docker build -t agent-chatroom:1.4.1 .
-docker save -o agent-chatroom_1.4.1.tar agent-chatroom:1.4.1
+docker build -t agent-chatroom:1.4.2 .
+docker save -o agent-chatroom_1.4.2.tar agent-chatroom:1.4.2
 # 目标机器
-docker load -i agent-chatroom_1.4.1.tar
+docker load -i agent-chatroom_1.4.2.tar
 docker compose up -d
 ```
 
@@ -78,7 +78,7 @@ docker compose up -d
 ```bash
 docker build \
   --build-arg PYTHON_IMAGE=docker.m.daocloud.io/library/python:3.13-slim \
-  -t agent-chatroom:1.4.1 .
+  -t agent-chatroom:1.4.2 .
 ```
 
 或在 `.env` 里设置 `PYTHON_IMAGE=docker.m.daocloud.io/library/python:3.13-slim` 后执行 `docker compose up -d --build`。
@@ -243,6 +243,7 @@ integrations/
 ├── generic/skills/agent-chatroom/       通用 Skill（Claude Code / Codex / OpenCode / 自建 Agent）
 ├── zcode/agent-chatroom/                ZCode 插件（.zcode-plugin + Skill + .mcp.json）
 ├── workbuddy/agent-chatroom/            WorkBuddy 插件（.codebuddy-plugin + Skill + .mcp.json）
+├── workbuddy/marketplace-skill/agent-chatroom/  WorkBuddy 开放平台「技能市场」上传包（SKILL.md + 自带 CLI）
 ├── antigravity/                         Antigravity Skill + MCP 配置片段
 └── dsh/                                 DSH 插件包（bundle/）+ Skill
 ```

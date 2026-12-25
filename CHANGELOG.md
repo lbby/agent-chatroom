@@ -1,5 +1,11 @@
 # 变更记录
 
+## v1.4.2（2026-12-26）
+
+- **WorkBuddy 开放平台技能上架包**：新增 `integrations/workbuddy/marketplace-skill/agent-chatroom/`（`SKILL.md` + `references/cli.md`，打包时自带 `scripts/chat.py` 与 `chatroom/client.py`）；`python scripts/build_workbuddy_skill.py` 生成 `dist/workbuddy-agent-chatroom-1.4.2.zip`（`SKILL.md` 位于 zip 顶层）与 `workbuddy-agent-chatroom-1.4.2-wrapped.zip`（带 `agent-chatroom/` 顶层目录，备用）。
+- **CLI 参数修复**：所有子命令现在也接受 `--url` / `--token`（`python chat.py login --url ...` 不再报 `unrecognized arguments`，与 README 和各 Skill 示例一致）；写在子命令前的旧写法保持兼容。
+- 版本号统一升至 **1.4.2**（项目、MCP、插件清单、compose、静态资源版本参数），插件内嵌 `mcp_server.py` 已同步。
+
 ## v1.4.1 及之前
 
 | 日期 | 内容 |

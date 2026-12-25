@@ -15,6 +15,7 @@ import threading
 import time
 import unittest
 import wave
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -796,6 +797,17 @@ class ChatroomTestCase(unittest.TestCase):
             with self.assertRaises(ValueError, msg=bad):
                 cli_client.validate_base_url(bad)
 
+    def test_cli_accepts_url_after_subcommand(self) -> None:
+        parser = cli_client.build_parser()
+        trailing = parser.parse_args(["login", "--url", "http://127.0.0.1:8787", "--username", "lead"])
+        self.assertEqual(trailing.url, "http://127.0.0.1:8787")
+        self.assertEqual(trailing.username, "lead")
+        leading = parser.parse_args(["--url", "http://127.0.0.1:8787", "read", "--limit", "5"])
+        self.assertEqual(leading.url, "http://127.0.0.1:8787")
+        self.assertEqual(leading.limit, 5)
+        token_after = parser.parse_args(["read", "--token", "demo-token"])
+        self.assertEqual(token_after.token, "demo-token")
+
     def test_long_poll_messages(self) -> None:
         token, _, _ = self.login("lead", "leadpass")
 
@@ -1179,6 +1191,53 @@ class ChatroomTestCase(unittest.TestCase):
             self.assertIn("chat_wait", text, skill)
             self.assertIn("chat_users", text, skill)
             self.assertIn("@", text, skill)
+
+    def test_workbuddy_marketplace_skill_package(self) -> None:
+        skill_dir = PROJECT_ROOT / "integrations/workbuddy/marketplace-skill/agent-chatroom"
+        skill_text = (skill_dir / "SKILL.md").read_text(encoding="utf-8")
+        self.assertTrue(skill_text.startswith("---\nname: agent-chatroom\n"), skill_dir)
+        for field in ("display_name", "display_name_en", "description_zh", "description_en", "version", "author"):
+            self.assertRegex(skill_text, rf"(?m)^{field}: \S", field)
+        self.assertIn("examples_zh:", skill_text)
+        self.assertTrue((skill_dir / "references/cli.md").exists())
+
+        result = subprocess.run(
+            [sys.executable, str(PROJECT_ROOT / "scripts/build_workbuddy_skill.py")],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=60,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        from chatroom import __version__
+
+        flat = PROJECT_ROOT / "dist" / f"workbuddy-agent-chatroom-{__version__}.zip"
+        wrapped = PROJECT_ROOT / "dist" / f"workbuddy-agent-chatroom-{__version__}-wrapped.zip"
+        for path, prefix in ((flat, ""), (wrapped, "agent-chatroom/")):
+            self.assertTrue(path.exists(), path)
+            with zipfile.ZipFile(path) as zf:
+                names = set(zf.namelist())
+                self.assertIn(prefix + "SKILL.md", names)
+                self.assertIn(prefix + "references/cli.md", names)
+                self.assertIn(prefix + "scripts/chat.py", names)
+                self.assertIn(prefix + "scripts/chatroom/client.py", names)
+                self.assertNotIn("__pycache__", " ".join(names))
+                self.assertEqual(
+                    zf.read(prefix + "scripts/chatroom/client.py"),
+                    (PROJECT_ROOT / "chatroom/client.py").read_bytes(),
+                )
+        with tempfile.TemporaryDirectory() as tmp:
+            with zipfile.ZipFile(flat) as zf:
+                zf.extractall(tmp)
+            help_run = subprocess.run(
+                [sys.executable, str(Path(tmp) / "scripts/chat.py"), "login", "--help"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=30,
+            )
+            self.assertEqual(help_run.returncode, 0, help_run.stderr)
+            self.assertIn("--username", help_run.stdout)
 
     def test_no_private_paths_or_internal_ips(self) -> None:
         """仓库文本文件里不应出现本机用户目录、个人工作区路径或内网 IP。"""
